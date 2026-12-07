@@ -1,0 +1,101 @@
+﻿pub mod conflicts;
+pub mod db;
+pub mod gamebanana;
+pub mod games;
+pub mod install;
+pub mod library;
+pub mod models;
+pub mod profiles;
+pub mod state;
+
+use tauri::{Emitter, Manager};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // A second launch (e.g. from a gachamods:// link) forwards its args here.
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_focus();
+            }
+            for arg in argv {
+                if arg.starts_with("gachamods:") {
+                    install::handle_deep_link(app, &arg);
+                }
+            }
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let state = state::AppState::new(data_dir)?;
+            app.manage(state);
+
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register_all();
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        install::handle_deep_link(&handle, url.as_str());
+                    }
+                });
+            }
+            // First-launch argv (Windows passes the link as an argument).
+            for arg in std::env::args().skip(1) {
+                if arg.starts_with("gachamods:") {
+                    let h = app.handle().clone();
+                    let a = arg.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        install::handle_deep_link(&h, &a);
+                    });
+                }
+            }
+            library::start_watcher(app.handle().clone());
+            let _ = app.emit("app-ready", ());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            // games.rs
+            games::list_games,
+            games::get_settings,
+            games::save_settings,
+            games::set_mods_dir,
+            games::launch_game,
+            // library.rs
+            library::list_mods,
+            library::set_mod_enabled,
+            library::delete_mod,
+            library::set_mod_character,
+            library::open_mod_folder,
+            library::import_scan,
+            library::link_mod,
+            library::install_local_archive,
+            // profiles.rs
+            profiles::list_profiles,
+            profiles::create_profile,
+            profiles::switch_profile,
+            profiles::rename_profile,
+            profiles::delete_profile,
+            // gamebanana.rs
+            gamebanana::gb_list_mods,
+            gamebanana::gb_characters,
+            gamebanana::gb_mod_detail,
+            // install.rs
+            install::install_mod,
+            install::install_from_url,
+            install::list_downloads,
+            install::clear_downloads,
+            install::check_updates,
+            install::update_mod,
+            // conflicts.rs
+            conflicts::scan_conflicts,
+            conflicts::ignore_conflict,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
