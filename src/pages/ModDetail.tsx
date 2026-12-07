@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowLeft, CalendarClock, Check, Download, ExternalLink,
-  FileText, Heart, Images, User,
+  FileText, Heart, Images, Tag, User, type LucideIcon,
 } from "lucide-react";
 import { api } from "../api";
 import { useGameStatus, useGbDetail, useMods } from "../hooks";
@@ -19,11 +19,27 @@ const THUMB_PX = { s: 130, m: 220, l: 340 } as const;
 
 type Tab = "desc" | "gallery" | "files" | "changes";
 
-function InfoCard({ label, children }: { label: string; children: ReactNode }) {
+function InfoCard({ label, icon: Icon, children }: { label: string; icon: LucideIcon; children: ReactNode }) {
   return (
-    <div className="rounded-xl bg-panel border border-line p-3 min-w-0">
-      <div className="text-xs text-muted">{label}</div>
-      <div className="mt-1 flex items-center gap-2 text-sm font-medium min-w-0">{children}</div>
+    <div className="flex h-[68px] items-center gap-3 rounded-xl border border-line bg-panel px-3.5 min-w-0">
+      <div className="grid size-9 shrink-0 place-items-center rounded-lg text-accent [background:color-mix(in_oklab,var(--color-accent)_14%,transparent)]">
+        <Icon className="size-[18px]" />
+      </div>
+      <div className="min-w-0">
+        <div className="text-[11px] text-muted">{label}</div>
+        <div className="mt-0.5 flex items-center gap-2 text-sm font-semibold min-w-0">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function FileMeta({ f }: { f: GbFile }) {
+  const chip = "inline-flex items-center gap-1 rounded-md border border-line bg-bg/50 px-1.5 py-0.5 text-[11px] text-muted";
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+      <span className={chip}>{formatBytes(f.size)}</span>
+      <span className={chip}>{timeAgo(f.dateAdded)}</span>
+      <span className={chip}><Download className="size-3" />{formatNumber(f.downloadCount)}</span>
     </div>
   );
 }
@@ -49,15 +65,9 @@ function FileList({
           className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl bg-panel-2/60 border border-line p-3"
         >
           <div className="min-w-0 flex-1">
-            <div className="font-medium text-sm break-all">{f.filename}</div>
-            {f.description && <div className="text-xs text-muted mt-0.5 break-words">{f.description}</div>}
-            <div className="text-xs text-muted mt-1 flex flex-wrap items-center gap-3">
-              <span>{formatBytes(f.size)}</span>
-              <span>{timeAgo(f.dateAdded)}</span>
-              <span className="flex items-center gap-1">
-                <Download className="size-3.5" />{formatNumber(f.downloadCount)}
-              </span>
-            </div>
+            <div className="font-semibold text-sm break-all">{f.filename}</div>
+            {f.description && <div className="text-xs text-muted mt-1 break-words">{f.description}</div>}
+            <FileMeta f={f} />
           </div>
           <span title={blocked ?? undefined}>
             <Button
@@ -97,18 +107,12 @@ function FilePicker({
             checked={selected.has(f.id)}
             disabled={disabled}
             onChange={() => onToggle(f.id)}
-            className="mt-1 size-4 accent-[var(--color-accent)]"
+            className="mt-0.5 size-[18px] shrink-0 accent-[var(--color-accent)]"
           />
           <div className="min-w-0 flex-1">
-            <div className="font-medium text-sm break-all">{f.filename}</div>
-            {f.description && <div className="text-xs text-muted mt-0.5 break-words whitespace-pre-line">{f.description}</div>}
-            <div className="text-xs text-muted mt-1 flex flex-wrap items-center gap-3">
-              <span>{formatBytes(f.size)}</span>
-              <span>{timeAgo(f.dateAdded)}</span>
-              <span className="flex items-center gap-1">
-                <Download className="size-3.5" />{formatNumber(f.downloadCount)}
-              </span>
-            </div>
+            <div className="font-semibold text-sm break-all">{f.filename}</div>
+            {f.description && <div className="text-xs text-muted mt-1 break-words whitespace-pre-line">{f.description}</div>}
+            <FileMeta f={f} />
           </div>
         </label>
       ))}
@@ -226,36 +230,31 @@ export default function ModDetail() {
         ) : (
           <div className={`absolute inset-0 bg-gradient-to-br ${GAME_META[game].gradient}`} />
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-bg via-bg/70 to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-bg via-bg/75 to-bg/10" />
+        <div className="absolute inset-0 bg-[radial-gradient(500px_200px_at_0%_100%,color-mix(in_oklab,var(--color-accent)_20%,transparent),transparent_70%)]" />
         <div className="absolute inset-x-0 bottom-0 p-6">
           <div className="flex items-center gap-2 flex-wrap">
             {s.categoryName && <Badge tone="accent">{s.categoryName}</Badge>}
             {installed && <Badge tone="ok">Установлен</Badge>}
             {s.nsfw && <Badge tone="danger">18+</Badge>}
           </div>
-          <h1 className="text-3xl font-bold mt-2 break-words">{s.name}</h1>
+          <h1 className="font-display text-3xl font-semibold leading-tight mt-2 break-words">{s.name}</h1>
           <div className="text-sm text-muted mt-1">{s.author ? `by ${s.author}` : "Автор неизвестен"}</div>
         </div>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
-        <InfoCard label="Персонаж / категория">
+        <InfoCard label="Персонаж / категория" icon={Tag}>
           <span className="truncate">{s.categoryName ?? "—"}</span>
         </InfoCard>
-        <InfoCard label="Автор">
-          {s.authorAvatar ? (
-            <img src={s.authorAvatar} alt="" className="size-6 rounded-full object-cover shrink-0" />
-          ) : (
-            <User className="size-4 text-muted shrink-0" />
-          )}
+        <InfoCard label="Автор" icon={User}>
+          {s.authorAvatar && <img src={s.authorAvatar} alt="" className="size-5 rounded-full object-cover shrink-0" />}
           <span className="truncate">{s.author ?? "—"}</span>
         </InfoCard>
-        <InfoCard label="Загрузки">
-          <Download className="size-4 text-muted shrink-0" />
+        <InfoCard label="Загрузки" icon={Download}>
           <span>{formatNumber(s.downloads)}</span>
         </InfoCard>
-        <InfoCard label="Лайки">
-          <Heart className="size-4 text-muted shrink-0" />
+        <InfoCard label="Лайки" icon={Heart}>
           <span>{formatNumber(s.likes)}</span>
         </InfoCard>
       </div>
@@ -313,7 +312,7 @@ export default function ModDetail() {
             { value: "changes", label: "Изменения" },
           ]}
         />
-        <div className="mt-3 rounded-xl bg-panel border border-line p-4">
+        <div className="mt-3 rounded-xl bg-panel border border-line p-5">
           {tab === "desc" &&
             (d.descriptionHtml ? (
               <div

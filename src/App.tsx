@@ -11,6 +11,7 @@ import Conflicts from "./pages/Conflicts";
 import Downloads from "./pages/Downloads";
 import Profiles from "./pages/Profiles";
 import Settings from "./pages/Settings";
+import Gacha from "./pages/Gacha";
 import { useApp } from "./store";
 import { useGameTheme } from "./lib/theme";
 
@@ -31,6 +32,7 @@ export default function App() {
         <Route path="/conflicts" element={<Conflicts />} />
         <Route path="/downloads" element={<Downloads />} />
         <Route path="/profiles" element={<Profiles />} />
+        <Route path="/gacha" element={<Gacha />} />
         <Route path="/settings" element={<Settings />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

@@ -41,6 +41,39 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             checked_at INTEGER NOT NULL,
             PRIMARY KEY (game, mod_id)
         );
+        -- Pull history (gacha/). One row per game account; uid is the account key.
+        CREATE TABLE IF NOT EXISTS gacha_accounts (
+            game TEXT NOT NULL,
+            uid TEXT NOT NULL,
+            label TEXT,
+            region TEXT,
+            timezone INTEGER,
+            lang TEXT,
+            last_sync INTEGER,
+            is_default INTEGER NOT NULL DEFAULT 0,  -- account shown on the page
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (game, uid)
+        );
+        -- Records accumulate forever (the games only show 3-6 months / Endfield 90 days).
+        CREATE TABLE IF NOT EXISTS gacha_records (
+            game TEXT NOT NULL,
+            uid TEXT NOT NULL,
+            id TEXT NOT NULL,
+            ord INTEGER NOT NULL,          -- numeric record id / seqId, for ordering
+            banner_type TEXT NOT NULL,     -- pity pool (Genshin 400 -> 301)
+            gacha_type TEXT NOT NULL,      -- type as returned by the API
+            gacha_id TEXT,                 -- HSR/ZZZ gacha_id, Endfield poolId
+            item_id TEXT,
+            name TEXT NOT NULL,
+            item_type TEXT,
+            rank INTEGER NOT NULL,
+            time TEXT NOT NULL,            -- server local time "YYYY-MM-DD HH:MM:SS"
+            free INTEGER NOT NULL DEFAULT 0,
+            raw TEXT,
+            UNIQUE (game, uid, id)
+        );
+        CREATE INDEX IF NOT EXISTS gacha_records_banner
+            ON gacha_records (game, uid, banner_type, time, ord);
         "#,
     )?;
     Ok(conn)

@@ -87,7 +87,7 @@ export default function RemoteImage({
 
   return (
     <div className={cn("relative size-full overflow-hidden bg-panel-2", className)}>
-      {!quiet && !loaded && !failed && <div aria-hidden className="shimmer absolute inset-0" />}
+      {!quiet && !loaded && !failed && <div aria-hidden className="shimmer absolute inset-0 opacity-90 [background-image:linear-gradient(100deg,color-mix(in_oklab,var(--color-accent)_6%,var(--color-panel-2))_30%,color-mix(in_oklab,var(--color-accent)_18%,var(--color-panel-2))_50%,color-mix(in_oklab,var(--color-accent)_6%,var(--color-panel-2))_70%)]" />}
       {failed ? (quiet ? null : placeholder) : (
         <img
           ref={imgRef}

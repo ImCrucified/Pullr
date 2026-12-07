@@ -2,7 +2,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AutoLinkReport, Conflict, DownloadTask, GameId, GameInfo, GbCharacter, GameStatus, GbModDetail, GbPage, GbSort,
+  AutoLinkReport, Conflict, DownloadTask, GachaAccount, GachaDiscoverInfo, GachaImportResult,
+  GachaProgress, GachaRecordView, GachaStats, GachaSyncReport, GameId, GameInfo, GbCharacter, GameStatus, GbModDetail, GbPage, GbSort,
   ImportCandidate, InstalledMod, KeySite, LaunchInfo, Portrait, Profile, Settings, UpdateInfo,
 } from "./types";
 
@@ -62,11 +63,34 @@ export const api = {
   characterPortraits: (game: GameId) => invoke<Portrait[]>("character_portraits", { game }),
   ignoreConflict: (game: GameId, conflictId: string, ignored: boolean) =>
     invoke<void>("ignore_conflict", { game, conflictId, ignored }),
+
+  // pull history
+  gachaAccounts: (game: GameId) => invoke<GachaAccount[]>("gacha_accounts", { game }),
+  gachaSetActive: (game: GameId, uid: string) => invoke<void>("gacha_set_active", { game, uid }),
+  gachaRenameAccount: (game: GameId, uid: string, label: string | null) =>
+    invoke<void>("gacha_rename_account", { game, uid, label }),
+  gachaCreateAccount: (game: GameId, uid: string, label: string | null) =>
+    invoke<void>("gacha_create_account", { game, uid, label }),
+  gachaDeleteAccount: (game: GameId, uid: string) => invoke<void>("gacha_delete_account", { game, uid }),
+  gachaGetGameDir: (game: GameId) => invoke<string | null>("gacha_get_game_dir", { game }),
+  gachaSetGameDir: (game: GameId, path: string | null) => invoke<void>("gacha_set_game_dir", { game, path }),
+  gachaDiscover: (game: GameId) => invoke<GachaDiscoverInfo>("gacha_discover", { game }),
+  /** url = null -> find the link on disk; targetUid = null -> account from the data. */
+  gachaSync: (game: GameId, url: string | null, targetUid: string | null) =>
+    invoke<GachaSyncReport>("gacha_sync", { game, url, targetUid }),
+  gachaStats: (game: GameId, uid: string) => invoke<GachaStats>("gacha_stats", { game, uid }),
+  gachaBannerRecords: (game: GameId, uid: string, banner: string) =>
+    invoke<GachaRecordView[]>("gacha_banner_records", { game, uid, banner }),
+  gachaImport: (game: GameId, path: string, targetUid: string | null) =>
+    invoke<GachaImportResult[]>("gacha_import", { game, path, targetUid }),
+  gachaExport: (game: GameId, uid: string | null, path: string) => invoke<number>("gacha_export", { game, uid, path }),
 };
 
 export const events = {
   onDownloadProgress: (cb: (t: DownloadTask) => void): Promise<UnlistenFn> =>
     listen<DownloadTask>("download-progress", (e) => cb(e.payload)),
+  onGachaProgress: (cb: (p: GachaProgress) => void): Promise<UnlistenFn> =>
+    listen<GachaProgress>("gacha-progress", (e) => cb(e.payload)),
   onModsChanged: (cb: (game: GameId) => void): Promise<UnlistenFn> =>
     listen<GameId>("mods-changed", (e) => cb(e.payload)),
   /** Deep link resolved to a mod: open its page / file picker. */

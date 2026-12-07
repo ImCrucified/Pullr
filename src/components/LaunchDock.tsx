@@ -6,6 +6,7 @@ import { useGameStatus, useMods } from "../hooks";
 import { useGame } from "../store";
 import { cn, errorText } from "../lib/utils";
 import { Button } from "./ui";
+import GameIcon from "./GameIcon";
 
 export default function LaunchDock() {
   const game = useGame();
@@ -37,13 +38,23 @@ export default function LaunchDock() {
       )}
       <div
         className={cn(
-          "pointer-events-auto flex flex-wrap items-center justify-end gap-2 rounded-xl",
-          "border border-line bg-panel/80 p-2 shadow-lg shadow-black/30 backdrop-blur-md",
+          "pointer-events-auto flex flex-wrap items-center justify-end gap-2 rounded-2xl",
+          "border border-line bg-panel p-2 shadow-[0_12px_28px_-10px_rgb(0_0_0/0.6)]",
+          "shadow-[0_18px_50px_-10px_rgb(0_0_0/0.75),0_0_32px_-8px_color-mix(in_oklab,var(--color-accent)_40%,transparent),inset_0_1px_0_rgb(255_255_255/0.07)]",
         )}
       >
+        <div className="hidden items-center gap-2 pl-2 pr-1 sm:flex">
+          <GameIcon game={game} size={32} />
+          <div className="leading-tight">
+            <div className="text-xs font-medium">{enabled} из {mods.length}</div>
+            <div className="text-[11px] text-muted">модов включено</div>
+          </div>
+        </div>
+        <span aria-hidden className="hidden h-8 w-px bg-line sm:block" />
         <span title={canLaunch ? undefined : blockedTip}>
         <Button
           variant="primary"
+          className="h-11 px-5"
           onClick={() => launch(true)}
           loading={busy === "modded"}
           disabled={!canLaunch}
@@ -55,6 +66,7 @@ export default function LaunchDock() {
         <span title={canLaunch ? undefined : blockedTip}>
         <Button
           variant="secondary"
+          className="h-11"
           onClick={() => launch(false)}
           loading={busy === "vanilla"}
           disabled={!canLaunch}

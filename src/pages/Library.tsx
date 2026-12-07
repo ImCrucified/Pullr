@@ -1,78 +1,24 @@
 ﻿// Библиотека — установленные моды текущей игры.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Check, ChevronDown, Download, ExternalLink, Link2, FolderOpen, RefreshCw, Search, Trash2, Upload, X,
+  Check, ChevronDown, ExternalLink, Link2, FolderOpen, RefreshCw, Search, Upload, X,
 } from "lucide-react";
 import { api } from "../api";
 import { useConflicts, useGameStatus, useMods } from "../hooks";
 import { useGame } from "../store";
-import { Badge, Button, Card, CharacterPicker, CharAvatar, Empty, Input, Modal, PageHeader, Spinner, Switch, Tabs } from "../components/ui";
-import { AutoImage, isRemoteUrl } from "../components/RemoteImage";
-import { cn, errorText, fileUrl, formatBytes, GAME_META, parseGbId, timeAgo } from "../lib/utils";
+import { Badge, Button, CharacterPicker, Empty, Input, Modal, PageHeader, Spinner, Tabs } from "../components/ui";
+import { AutoImage } from "../components/RemoteImage";
+import ModCard, { ModPreview } from "../components/ModCard";
+import ModPlaceholder from "../components/ModPlaceholder";
+import { cn, errorText, fileUrl, formatBytes, parseGbId, timeAgo } from "../lib/utils";
 import type { AutoLinkReport, GameId, GbModSummary, InstalledMod } from "../types";
 import { CHAR_NONE, CHAR_OTHER, OTHER_LABEL, characterToPicker, characterToStore, useAllCharacters, useModCharacters } from "../lib/characters";
 
 type TabKey = "all" | "enabled" | "disabled" | "updates" | "conflicts";
 const NO_CHARACTER = "__none";
-
-function IconBtn({
-  title, onClick, danger, children,
-}: { title: string; onClick: () => void; danger?: boolean; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      className={cn(
-        "grid size-7 shrink-0 place-items-center rounded-md border border-line bg-bg/70 text-muted transition-colors cursor-pointer",
-        danger ? "hover:border-danger/50 hover:text-danger" : "hover:border-accent hover:text-text",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function ModPreview({ mod, game, icon, hiRes, charName }: { mod: InstalledMod; game: GameId; icon?: string | null; hiRes?: boolean; charName?: string | null }) {
-  const local = fileUrl(mod.preview);
-  const img = local ?? mod.thumbnailUrl ?? undefined;
-  const isRemote = isRemoteUrl(img);
-  const initials = (mod.name || "?").replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
-  return (
-    <div className="relative aspect-[16/10] overflow-hidden bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-panel-2))]">
-      {icon ? (
-        <div className="absolute inset-0 grid place-items-center">
-          <CharAvatar name={charName ?? mod.name} src={icon} hiRes={!!hiRes} size={80} className="shadow-lg" />
-        </div>
-      ) : (
-        <div className="absolute inset-0 grid place-items-center font-display text-3xl font-bold text-accent/40">{initials || "?"}</div>
-      )}
-      {img && (isRemote ? (
-        <AutoImage quiet src={img} className="absolute inset-0 bg-transparent" />
-      ) : (
-        <img
-          src={img}
-          alt={mod.name}
-          loading="lazy"
-          decoding="async"
-          onError={(e) => {
-            e.currentTarget.style.display = "none";
-          }}
-          className="absolute inset-0 size-full object-cover"
-        />
-      ))}
-      {!mod.enabled && <div className="absolute inset-0 bg-bg/55 backdrop-grayscale" />}
-      <span className="sr-only">{GAME_META[game].label}</span>
-    </div>
-  );
-}
 
 type Cand = AutoLinkReport["suggestions"][number]["candidates"][number];
 type AutoRow =
@@ -85,7 +31,7 @@ function ModThumb({ mod }: { mod: InstalledMod }) {
   return img ? (
     <AutoImage src={img} className="size-12 shrink-0 rounded-lg" />
   ) : (
-    <div className="grid size-12 shrink-0 place-items-center rounded-lg bg-panel-2 text-muted"><FolderOpen className="size-5" /></div>
+    <div className="relative size-12 shrink-0 overflow-hidden rounded-lg"><ModPlaceholder name={mod.name} /></div>
   );
 }
 
@@ -572,11 +518,10 @@ export default function Library() {
           <>
             <Button
               variant="ghost"
-              title="Открыть папку"
-              aria-label="Открыть папку"
+              title="Открыть папку модов в проводнике"
               onClick={() => void api.openModFolder(game, null).catch((e) => setErr(errorText(e)))}
             >
-              <FolderOpen className="size-4" />
+              <FolderOpen className="size-4" /> Открыть папку
             </Button>
             <Button onClick={() => setAutoLinkOpen(true)}>
               <Link2 className="size-4" /> Найти на GameBanana
@@ -658,41 +603,22 @@ export default function Library() {
       ) : filtered.length === 0 ? (
         <Empty icon={<Search />} title="Ничего не найдено" hint="Попробуйте изменить поиск или фильтры." />
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-4">
           {filtered.map((m) => (
-            <Card key={m.id} onClick={() => openDetail(m)} className="flex flex-col">
-              <div className="relative">
-                <ModPreview mod={m} game={game} icon={charIcons.get(m.id) ?? null} hiRes={charHiRes.get(m.id)} charName={charOf(m)} />
-                <div className="absolute top-2 right-2 z-10 flex flex-col items-end gap-1">
-                  {m.hasUpdate && <Badge overlay tone="warn">Обновление</Badge>}
-                  {conflictedIds.has(m.id) && <Badge overlay tone="danger">Конфликт</Badge>}
-                  {m.gbId !== null && <Badge overlay tone="accent">GameBanana</Badge>}
-                </div>
-              </div>
-              <div className="flex flex-1 flex-col gap-1.5 p-3">
-                <div className="truncate text-sm font-semibold" title={m.name}>{m.name}</div>
-                <div className="truncate text-xs text-muted">
-                  {charOf(m) ?? "Без персонажа"}
-                  {m.author ? ` · ${m.author}` : ""}
-                </div>
-                <div className="mt-auto flex items-center gap-2 pt-1">
-                  <Switch checked={m.enabled} onChange={(v) => void toggle(m, v)} />
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <IconBtn title="Открыть папку" onClick={() => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}>
-                      <FolderOpen className="size-3.5" />
-                    </IconBtn>
-                    {m.hasUpdate && (
-                      <IconBtn title="Обновить" onClick={() => void runUpdate(m)}>
-                        <Download className={cn("size-3.5", busyId === m.id && "animate-pulse")} />
-                      </IconBtn>
-                    )}
-                    <IconBtn title="Удалить" danger onClick={() => setToDelete(m)}>
-                      <Trash2 className="size-3.5" />
-                    </IconBtn>
-                  </div>
-                </div>
-              </div>
-            </Card>
+            <ModCard
+              key={m.id}
+              mod={m}
+              charName={charOf(m)}
+              charIcon={charIcons.get(m.id) ?? null}
+              charHiRes={charHiRes.get(m.id)}
+              conflicted={conflictedIds.has(m.id)}
+              updating={busyId === m.id}
+              onOpen={() => openDetail(m)}
+              onToggle={(v) => void toggle(m, v)}
+              onOpenFolder={() => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
+              onUpdate={() => void runUpdate(m)}
+              onDelete={() => setToDelete(m)}
+            />
           ))}
         </div>
       )}
@@ -712,7 +638,7 @@ export default function Library() {
           <div className="space-y-4">
             <div className="flex gap-4">
               <div className="w-32 shrink-0 overflow-hidden rounded-lg border border-line">
-                <ModPreview mod={detail} game={game} />
+                <ModPreview mod={detail} charName={charOf(detail)} charIcon={charIcons.get(detail.id) ?? null} charHiRes={charHiRes.get(detail.id)} />
               </div>
               <div className="flex min-w-0 flex-1 flex-col gap-1.5 text-sm">
                 <div className="flex items-center gap-2 flex-wrap">

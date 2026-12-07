@@ -131,23 +131,16 @@ fn image_url(value: &Value, sizes: &[&str]) -> Option<String> {
     ))
 }
 
-fn summary(value: &Value, prefer_leaf: bool) -> Option<GbModSummary> {
+fn summary(value: &Value) -> Option<GbModSummary> {
     let id = number(&value["_idRow"])?;
-    let category_keys = if prefer_leaf {
-        [
-            "_aCategory",
-            "_aSubCategory",
-            "_aRootCategory",
-            "_aSuperCategory",
-        ]
-    } else {
-        [
-            "_aRootCategory",
-            "_aCategory",
-            "_aSubCategory",
-            "_aSuperCategory",
-        ]
-    };
+    // Mod/Index returns the leaf (character) as _aSubCategory and the generic
+    // group (e.g. "Character Skins") as _aRootCategory, so prefer the leaf.
+    let category_keys = [
+        "_aSubCategory",
+        "_aCategory",
+        "_aRootCategory",
+        "_aSuperCategory",
+    ];
     let category = category_keys
         .into_iter()
         .map(|key| &value[key])
@@ -204,14 +197,30 @@ async fn list_mods(
 ) -> CmdResult<GbPage> {
     let game_id = game_def(game).gb_game_id.to_string();
     let page = page.max(1);
-    let mut url = endpoint("Mod/Index")?;
-    let sort = match sort {
-        "updated" => "Generic_LatestUpdated",
-        "popular" => "Generic_MostDownloaded",
-        "likes" => "Generic_MostLiked",
-        _ => "Generic_Newest",
-    };
-    {
+    let query = query.map(str::trim).filter(|query| !query.is_empty());
+    // "relevance" is not an Index sort: it is the ranking of the site-wide search
+    // (Util/Search/Results, fixed 15 per page). It has no category filter, so with a
+    // category selected we fall back to Index + name filter.
+    let use_search = sort == "relevance" && query.is_some() && category.is_none();
+    let mut url;
+    if use_search {
+        url = endpoint("Util/Search/Results")?;
+        url.query_pairs_mut()
+            .append_pair("_sModelName", "Mod")
+            .append_pair("_sSearchString", query.unwrap_or_default())
+            .append_pair("_idGameRow", &game_id)
+            .append_pair("_sOrder", "best_match")
+            .append_pair("_nPage", &page.to_string());
+    } else {
+        url = endpoint("Mod/Index")?;
+        let sort = match sort {
+            "updated" => "Generic_LatestUpdated",
+            "popular" => "Generic_MostDownloaded",
+            "likes" => "Generic_MostLiked",
+            "views" => "Generic_MostViewed",
+            "comments" => "Generic_MostCommented",
+            _ => "Generic_Newest",
+        };
         let mut params = url.query_pairs_mut();
         params
             .append_pair("_nPage", &page.to_string())
@@ -221,7 +230,7 @@ async fn list_mods(
         if let Some(category) = category {
             params.append_pair("_aFilters[Generic_Category]", &category.to_string());
         }
-        if let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) {
+        if let Some(query) = query {
             params.append_pair("_aFilters[Generic_Name]", &format!("contains,{query}"));
         }
     }
@@ -230,7 +239,7 @@ async fn list_mods(
     // Fetch just the missing property and preserve the order returned by Index.
     let entries: Vec<_> = records(&value["_aRecords"])
         .iter()
-        .filter_map(|row| Some((summary(row, false)?, number(&row["_nDownloadCount"]))))
+        .filter_map(|row| Some((summary(row)?, number(&row["_nDownloadCount"]))))
         .collect();
     let mods: Vec<_> = stream::iter(entries)
         .map(|(mut entry, downloads)| async move {
@@ -276,7 +285,7 @@ pub async fn search(state: &AppState, game: GameId, query: &str) -> CmdResult<Ve
     let value = get_json(state, url, 600).await?;
     Ok(records(&value["_aRecords"])
         .iter()
-        .filter_map(|row| summary(row, true))
+        .filter_map(|row| summary(row))
         .take(10)
         .collect())
 }
@@ -391,7 +400,7 @@ fn file(value: &Value) -> Option<GbFile> {
 
 pub async fn fetch_detail(state: &AppState, gb_id: u64) -> CmdResult<GbModDetail> {
     let value = profile(state, gb_id).await?;
-    let summary = summary(&value, true)
+    let summary = summary(&value)
         .ok_or_else(|| format!("Не удалось прочитать данные мода #{gb_id}"))?;
     let remote_updates = if value["_aUpdates"].is_null() && flag(&value["_bHasUpdates"]) {
         get_json(state, endpoint(&format!("Mod/{gb_id}/Updates"))?, 300)
@@ -450,7 +459,7 @@ pub async fn fetch_detail(state: &AppState, gb_id: u64) -> CmdResult<GbModDetail
     })
 }
 
-/// sort: "new" | "updated" | "popular" | "likes"
+/// sort: "new" | "updated" | "popular" | "likes" | "views" | "comments" | "relevance"
 #[tauri::command]
 pub async fn gb_list_mods(
     state: State<'_, AppState>,

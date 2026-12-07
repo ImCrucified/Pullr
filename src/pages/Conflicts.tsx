@@ -234,7 +234,7 @@ export default function Conflicts() {
       ) : list.length === 0 ? (
         <Empty
           icon={<CheckCircle2 />}
-          title={tab === "active" ? "Конфликтов не найдено 🎉" : "Скрытых конфликтов нет"}
+          title={tab === "active" ? "Конфликтов не найдено" : "Скрытых конфликтов нет"}
           hint={tab === "active" ? "Моды не пересекаются — всё в порядке." : undefined}
         />
       ) : (

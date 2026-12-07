@@ -17,7 +17,7 @@ export function Button({
       className={cn(
         "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer",
         size === "sm" ? "h-8 px-3 text-xs" : "h-9 px-4 text-sm",
-        variant === "primary" && "chamfer rounded-none bg-accent text-on-accent font-semibold hover:bg-accent-2",
+        variant === "primary" && "bg-accent text-on-accent font-semibold hover:bg-accent-2",
         variant === "secondary" && "bg-panel-2 border border-line text-text hover:bg-line",
         variant === "ghost" && "text-muted hover:text-text hover:bg-panel-2",
         variant === "danger" && "bg-danger/15 text-danger border border-danger/30 hover:bg-danger/25",
@@ -69,7 +69,7 @@ export function Badge({ children, tone = "default", className, overlay }: { chil
       className={cn(
         "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium",
         tone === "default" && "bg-panel-2 text-muted border border-line",
-        tone === "accent" && "bg-accent/15 text-accent-2",
+        tone === "accent" && "bg-accent/12 text-accent",
         tone === "ok" && "bg-ok/15 text-ok",
         tone === "warn" && "bg-warn/15 text-warn",
         tone === "danger" && "bg-danger/15 text-danger",
@@ -89,7 +89,7 @@ export function Card({ children, className, onClick }: { children: ReactNode; cl
   return (
     <div
       onClick={onClick}
-      className={cn("rounded-xl bg-panel border border-line overflow-hidden", onClick && "cursor-pointer hover:border-accent/60 transition-colors", className)}
+      className={cn("rounded-xl bg-panel border border-line overflow-hidden", onClick && "lift cursor-pointer hover:border-accent/50 hover:bg-panel-2", className)}
     >
       {children}
     </div>
@@ -102,21 +102,49 @@ export function Spinner({ className }: { className?: string }) {
 
 export function Empty({ icon, title, hint, action }: { icon?: ReactNode; title: string; hint?: string; action?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-      {icon && <div className="text-muted [&>svg]:size-10 mb-2">{icon}</div>}
-      <div className="text-base font-medium">{title}</div>
-      {hint && <div className="text-sm text-muted max-w-md">{hint}</div>}
-      {action && <div className="mt-3">{action}</div>}
+    <div className="flex min-h-[calc(100vh-17rem)] flex-col items-center justify-center gap-2 py-10 text-center">
+      {icon && (
+        <div className="mb-3 grid size-16 place-items-center rounded-2xl bg-panel-2 text-muted [&>svg]:size-7">
+          {icon}
+        </div>
+      )}
+      <div className="text-base font-semibold">{title}</div>
+      {hint && <div className="max-w-md text-sm text-muted">{hint}</div>}
+      {action && <div className="mt-4">{action}</div>}
     </div>
+  );
+}
+
+/** Pullr mark: a "P" whose bowl is a pull-arrow, in a chamfered accent tile. */
+export function PullrLogo({ size = 36, className }: { size?: number; className?: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 40 40"
+      role="img"
+      aria-label="Pullr"
+      className={cn("shrink-0", className)}
+    >
+      <defs>
+        <linearGradient id="pullr-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="var(--color-accent-2)" />
+          <stop offset="1" stopColor="var(--color-accent)" />
+        </linearGradient>
+      </defs>
+      <path d="M9 0H40V31L31 40H0V9Z" fill="url(#pullr-g)" />
+      <path d="M13 31V9h9.5a6.5 6.5 0 0 1 0 13H13" fill="none" stroke="var(--color-on-accent)" strokeWidth="4.2" strokeLinejoin="miter" />
+      <path d="M21 26.5h8L25 31h-4z" fill="var(--color-on-accent)" />
+    </svg>
   );
 }
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
-    <div className="flex items-end justify-between gap-4 mb-5">
+    <div className="mb-6 flex items-end justify-between gap-4">
       <div>
-        <h1 className="font-display text-[26px] font-semibold leading-tight">{title}</h1>
-        {subtitle && <p className="text-sm text-muted mt-0.5">{subtitle}</p>}
+        <h1 className="text-2xl font-semibold leading-tight tracking-tight">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
       </div>
       {actions && <div className="flex items-center gap-2">{actions}</div>}
     </div>
@@ -164,9 +192,9 @@ export function Select<T extends string | number>({ value, onChange, options, cl
 export function Modal({ open, onClose, title, children, footer, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
-      <div className={cn("w-full rounded-2xl bg-panel border border-line shadow-2xl", wide ? "max-w-3xl" : "max-w-lg")} onClick={(e) => e.stopPropagation()}>
-        <div className="px-5 py-4 border-b border-line font-display text-[15px] font-semibold">{title}</div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
+      <div className={cn("w-full rounded-2xl bg-panel border border-line shadow-[0_24px_48px_-16px_rgb(0_0_0/0.7)]", wide ? "max-w-3xl" : "max-w-lg")} onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-line text-[15px] font-semibold">{title}</div>
         <div className={cn("p-5 overflow-auto", wide ? "max-h-[70vh]" : "max-h-[60vh]")}>{children}</div>
         {footer && <div className="px-5 py-3 border-t border-line flex justify-end gap-2">{footer}</div>}
       </div>

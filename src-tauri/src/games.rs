@@ -231,13 +231,18 @@ fn modded_steam_app_id(config: &LaunchConfig, game: GameId) -> CmdResult<u32> {
     Ok(app_id)
 }
 
-fn xxmi_game_exe(settings: &Settings, game: GameId) -> Option<PathBuf> {
+/// Game install folder configured in XXMI Launcher (`Importers.<IMPORTER>.Importer.game_folder`).
+pub(crate) fn xxmi_game_folder(settings: &Settings, game: GameId) -> Option<PathBuf> {
     let root = xxmi_root(settings)?;
     let config = xxmi_config(&root)?;
     let folder = config["Importers"][game_def(game).importer]["Importer"]["game_folder"]
         .as_str()
         .filter(|value| !value.trim().is_empty())?;
-    steam::known_game_exe(&root.join(folder), game)
+    Some(root.join(folder))
+}
+
+fn xxmi_game_exe(settings: &Settings, game: GameId) -> Option<PathBuf> {
+    steam::known_game_exe(&xxmi_game_folder(settings, game)?, game)
 }
 
 fn resolve_game_exe(
@@ -331,16 +336,64 @@ fn update_xxmi_options(
     Some(updated)
 }
 
+const ERROR_ELEVATION_REQUIRED: i32 = 740;
+
+/// Starts a program; if Windows refuses because it needs admin rights
+/// (os error 740), retries through ShellExecute so the UAC prompt appears.
+fn spawn_program(exe: &Path, args: &[&str], envs: &[(&str, String)]) -> CmdResult<()> {
+    let dir = exe.parent().ok_or("Не найдена папка программы")?;
+    let mut command = Command::new(exe);
+    command.args(args).current_dir(dir);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    match command.spawn() {
+        Ok(_) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
+            // The elevated process inherits our environment block.
+            for (key, value) in envs {
+                std::env::set_var(key, value);
+            }
+            shell_execute(exe, &args.join(" "), dir)
+        }
+        Err(error) => Err(err(error)),
+    }
+}
+
+#[cfg(windows)]
+fn shell_execute(exe: &Path, params: &str, dir: &Path) -> CmdResult<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+        value.encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let verb = wide("open".as_ref());
+    let file = wide(exe.as_os_str());
+    let params = wide(params.as_ref());
+    let dir = wide(dir.as_os_str());
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), dir.as_ptr(), SW_SHOWNORMAL)
+    } as isize;
+    // ShellExecute returns a value <= 32 on failure; 5 = access denied (UAC declined).
+    match result {
+        r if r > 32 => Ok(()),
+        5 => Err("Запуск отменён: нужно разрешить запуск от имени администратора".into()),
+        r => Err(format!("Не удалось запустить {} (код {r})", exe.display()).into()),
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_execute(_exe: &Path, _params: &str, _dir: &Path) -> CmdResult<()> {
+    Err("Запрошенная операция требует повышения прав".into())
+}
+
 fn spawn_game_exe(exe: PathBuf, steam_id: Option<u32>) -> CmdResult<()> {
     let exe = std::path::absolute(exe).map_err(err)?;
-    let mut command = Command::new(&exe);
-    command.current_dir(exe.parent().ok_or("Не найдена папка игры")?);
-    if let Some(app_id) = steam_id {
-        let app_id = app_id.to_string();
-        command.env("SteamAppId", &app_id).env("SteamGameId", &app_id);
-    }
-    command.spawn().map_err(err)?;
-    Ok(())
+    let envs: Vec<(&str, String)> = steam_id
+        .map(|id| vec![("SteamAppId", id.to_string()), ("SteamGameId", id.to_string())])
+        .unwrap_or_default();
+    spawn_program(&exe, &[], &envs)
 }
 
 #[tauri::command]
@@ -360,12 +413,7 @@ pub async fn launch_game(state: State<'_, AppState>, game: GameId, modded: Optio
             return tauri_plugin_opener::open_url(format!("steam://rungameid/{app_id}"), None::<&str>)
                 .map_err(err);
         }
-        Command::new(&exe)
-            .args(["--nogui", "--xxmi", game_def(game).importer])
-            .current_dir(exe.parent().unwrap())
-            .spawn()
-            .map_err(err)?;
-        return Ok(());
+        return spawn_program(&exe, &["--nogui", "--xxmi", game_def(game).importer], &[]);
     }
 
     let detected = detected_steam_game(&config, game);

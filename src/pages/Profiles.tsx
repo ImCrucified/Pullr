@@ -130,9 +130,11 @@ export default function Profiles() {
         title="Профили"
         subtitle="Наборы включённых модов. Переключение включает и выключает моды"
         actions={
-          <Button variant="primary" onClick={() => { setErr(null); setCreateOpen(true); }}>
-            <Plus className="size-4" /> Новый профиль
-          </Button>
+          profiles.length > 0 ? (
+            <Button variant="primary" onClick={() => { setErr(null); setCreateOpen(true); }}>
+              <Plus className="size-4" /> Новый профиль
+            </Button>
+          ) : undefined
         }
       />
 

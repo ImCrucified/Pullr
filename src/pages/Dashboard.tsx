@@ -1,26 +1,38 @@
-﻿import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, ArrowRight, CheckCircle2, Download, FolderOpen, ImageOff, Layers, RefreshCw, Sparkles, TrendingUp } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Download, FolderOpen, Layers, RefreshCw, Sparkles, TrendingUp } from "lucide-react";
 import { api } from "../api";
 import { useConflicts, useDownloads, useGames, useMods } from "../hooks";
 import { useGame } from "../store";
-import { Badge, Button, Card, Spinner } from "../components/ui";
-import NsfwImage from "../components/NsfwImage";
-import { cn, errorText, formatNumber, GAME_META, timeAgo } from "../lib/utils";
+import { Button, Card, CharAvatar, Spinner } from "../components/ui";
+import GameIcon from "../components/GameIcon";
+import { useAllCharacters, type CharEntry } from "../lib/characters";
+import GbModCard from "../components/GbModCard";
+import { cn, errorText, GAME_META } from "../lib/utils";
 import type { GameId, GbModSummary, GbSort } from "../types";
 
-function Stat({ label, value, icon, tone, onClick }: { label: string; value: number; icon: ReactNode; tone?: "danger" | "warn"; onClick?: () => void }) {
+function Stat({ label, value, icon, tone, onClick, link }: { label: string; value: number; icon: ReactNode; tone?: "danger" | "warn"; onClick?: () => void; link?: boolean }) {
+  const hot = (tone === "danger" || tone === "warn") && value > 0;
   return (
-    <Card onClick={onClick} className="p-4">
-      <div className="flex items-center justify-between text-xs text-muted">
-        {label}
-        <span className={cn("grid size-7 place-items-center rounded-md bg-panel-2 [&>svg]:size-4", tone === "danger" && value > 0 && "bg-danger/15 text-danger", tone === "warn" && value > 0 && "bg-warn/15 text-warn")}>
+    <Card onClick={onClick} className="group p-4">
+      <div className="flex items-center gap-3">
+        <span
+          className={cn(
+            "grid size-9 shrink-0 place-items-center rounded-lg bg-panel-2 text-muted [&>svg]:size-4.5",
+            tone === "danger" && hot && "bg-danger/15 text-danger",
+            tone === "warn" && hot && "bg-warn/15 text-warn",
+          )}
+        >
           {icon}
         </span>
-      </div>
-      <div className={cn("mt-2 text-2xl font-bold tabular-nums", tone === "danger" && value > 0 && "text-danger", tone === "warn" && value > 0 && "text-warn")}>
-        {value}
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-xs text-muted">{label}</div>
+          <div className={cn("text-xl font-semibold leading-tight tabular-nums", tone === "danger" && hot && "text-danger", tone === "warn" && hot && "text-warn")}>
+            {value}
+          </div>
+        </div>
+        {link && <ArrowRight className="size-4 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent" />}
       </div>
     </Card>
   );
@@ -34,11 +46,22 @@ function GbRow({ game, sort, title, icon }: { game: GameId; sort: GbSort; title:
     staleTime: 300_000,
   });
   const records: GbModSummary[] = (q.data?.records ?? []).slice(0, 8);
+  const characters = useAllCharacters(game);
+  const installed = useMods(game).data;
+  const installedIds = useMemo(
+    () => new Set((installed ?? []).map((m) => m.gbId).filter((x): x is number => x != null)),
+    [installed],
+  );
+  const charByCategory = useMemo(() => {
+    const m = new Map<number, CharEntry>();
+    for (const c of characters.list) if (c.categoryId !== null) m.set(c.categoryId, c);
+    return m;
+  }, [characters.list]);
 
   return (
-    <section className="mt-8">
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="flex items-center gap-2 text-lg font-semibold [&>svg]:size-5 [&>svg]:text-accent-2">
+    <section className="mt-12">
+      <div className="mb-4 flex items-center justify-between">
+        <h2 className="flex items-center gap-2 text-base font-semibold [&>svg]:size-4 [&>svg]:text-muted">
           {icon}
           {title}
         </h2>
@@ -53,24 +76,13 @@ function GbRow({ game, sort, title, icon }: { game: GameId; sort: GbSort; title:
       ) : (
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           {records.map((mod) => (
-            <Card key={mod.id} onClick={() => navigate(`/store/${mod.id}`)} className="flex flex-col">
-              <div className="relative aspect-[16/10] bg-panel-2">
-                {mod.thumbnail ? (
-                  <NsfwImage src={mod.thumbnail} nsfw={mod.nsfw} revealKey={mod.id} alt={mod.name} className="absolute inset-0" />
-                ) : (
-                  <div className="absolute inset-0 grid place-items-center text-muted"><ImageOff className="size-7" /></div>
-                )}
-                {mod.nsfw && <Badge overlay tone="danger" className="absolute top-2 right-2 z-10">18+</Badge>}
-              </div>
-              <div className="min-w-0 p-3">
-                <div className="truncate text-sm font-semibold" title={mod.name}>{mod.name}</div>
-                <div className="truncate text-xs text-muted">{mod.author ? `by ${mod.author}` : "Автор неизвестен"}</div>
-                <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted">
-                  <span className="truncate">{mod.categoryName ?? ""}</span>
-                  <span className="shrink-0">{sort === "popular" ? `♥ ${formatNumber(mod.likes)}` : timeAgo(mod.dateModified)}</span>
-                </div>
-              </div>
-            </Card>
+            <GbModCard
+              key={mod.id}
+              mod={mod}
+              installed={installedIds.has(mod.id)}
+              char={mod.categoryId !== null ? charByCategory.get(mod.categoryId) ?? null : null}
+              onOpen={() => navigate(`/store/${mod.id}`)}
+            />
           ))}
         </div>
       )}
@@ -86,47 +98,75 @@ export default function Dashboard() {
   const conflicts = (useConflicts(game).data ?? []).filter((c) => !c.ignored);
   const downloads = (useDownloads().data ?? []).filter((d) => d.status !== "done" && d.status !== "error");
   const meta = GAME_META[game];
+  const all = useAllCharacters(game);
+  // Featured characters: those with installed mods first, then the most popular on GameBanana.
+  const featured = useMemo(
+    () =>
+      all.list
+        .filter((c) => c.iconUrl)
+        .sort((a, b) => b.installed - a.installed || b.itemCount - a.itemCount)
+        .slice(0, 8),
+    [all.list],
+  );
+  const enabled = mods.filter((m) => m.enabled).length;
 
   return (
     <div>
-      <div className={cn("relative overflow-hidden rounded-2xl border border-line bg-gradient-to-br p-7", meta.gradient)}>
-        <div className="pointer-events-none absolute -right-4 -bottom-8 select-none text-[160px] font-black leading-none text-white/5">
-          {info?.shortName ?? game.toUpperCase()}
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge tone="accent">{info?.importer ?? "XXMI"}</Badge>
-          {info?.modsDir ? <Badge tone="ok">Папка модов найдена</Badge> : <Badge tone="warn">Папка модов не найдена</Badge>}
-        </div>
-        <h1 className="mt-10 text-3xl font-bold">{info?.name ?? meta.label}</h1>
-        <div className="mt-1 truncate font-mono text-xs text-muted" title={info?.modsDir ?? ""}>
-          {info?.modsDir ? `Папка модов: ${info.modsDir}` : "Укажите папку модов в настройках"}
+      <div className="rounded-2xl border border-line bg-panel p-6">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-5">
+          <div className="flex min-w-0 items-center gap-4">
+            <GameIcon game={game} size={64} className="ring-1 ring-white/10" />
+            <div className="min-w-0">
+              <h1 className="text-2xl font-semibold leading-tight">{info?.name ?? meta.label}</h1>
+              <p className="mt-1 text-sm text-muted">
+                {info?.modsDir
+                  ? `${mods.length} ${mods.length === 1 ? "мод" : "модов"} установлено, включено ${enabled}`
+                  : "Моды этой игры пока недоступны"}
+              </p>
+            </div>
+          </div>
+          {info && !info.modsDir ? (
+            <div className="ml-auto flex items-center gap-3">
+              <span className="max-w-64 text-sm text-muted">
+                {info.xxmiFound
+                  ? `Включите ${info.importer} в XXMI Launcher или укажите папку вручную.`
+                  : "XXMI Launcher не найден — укажите папку Mods вручную."}
+              </span>
+              <Button variant="primary" onClick={() => navigate("/settings")}>
+                <FolderOpen className="size-4" /> Укажите папку модов
+              </Button>
+            </div>
+          ) : (
+            featured.length > 0 && (
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {featured.map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    title={c.name}
+                    aria-label={c.name}
+                    onClick={() => navigate(`/characters/${encodeURIComponent(c.key)}`)}
+                    className="cursor-pointer rounded-xl transition-transform duration-200 hover:scale-105"
+                  >
+                    <CharAvatar name={c.name} src={c.iconUrl} hiRes={c.hiRes} size={52} />
+                  </button>
+                ))}
+              </div>
+            )
+          )}
         </div>
       </div>
 
-      {info && !info.modsDir && (
-        <Card className="mt-4 flex items-center justify-between gap-4 border-warn/40 p-4">
-          <div className="text-sm">
-            <div className="font-medium text-warn">Папка модов не найдена</div>
-            <div className="text-muted">
-              {info.xxmiFound
-                ? `Включите ${info.importer} в XXMI Launcher или укажите папку вручную.`
-                : "XXMI Launcher не найден. Установите его или укажите папку Mods вручную."}
-            </div>
-          </div>
-          <Button onClick={() => navigate("/settings")}><FolderOpen className="size-4" /> Открыть настройки</Button>
-        </Card>
-      )}
-
-      <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-5">
+      <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5">
         <Stat label="Установлено" value={mods.length} icon={<Layers />} onClick={() => navigate("/library")} />
         <Stat label="Включено" value={mods.filter((m) => m.enabled).length} icon={<CheckCircle2 />} onClick={() => navigate("/library")} />
-        <Stat label="Конфликты" value={conflicts.length} icon={<AlertTriangle />} tone="danger" onClick={() => navigate("/conflicts")} />
-        <Stat label="Обновления" value={mods.filter((m) => m.hasUpdate).length} icon={<RefreshCw />} tone="warn" onClick={() => navigate("/library")} />
+        <Stat label="Конфликты" value={conflicts.length} icon={<AlertTriangle />} tone="danger" link onClick={() => navigate("/conflicts")} />
+        <Stat label="Обновления" value={mods.filter((m) => m.hasUpdate).length} icon={<RefreshCw />} tone="warn" link onClick={() => navigate("/library")} />
         <Stat label="В загрузке" value={downloads.length} icon={<Download />} onClick={() => navigate("/downloads")} />
       </div>
 
       <GbRow game={game} sort="new" title="Новое на GameBanana" icon={<Sparkles />} />
-      <GbRow game={game} sort="popular" title="Популярное" icon={<TrendingUp />} />
+      <GbRow game={game} sort="popular" title="Популярное по скачиваниям" icon={<TrendingUp />} />
     </div>
   );
 }

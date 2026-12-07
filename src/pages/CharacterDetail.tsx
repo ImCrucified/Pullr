@@ -2,16 +2,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowLeft, ExternalLink, ImageOff } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ExternalLink } from "lucide-react";
+import ModCard from "../components/ModCard";
 import { api } from "../api";
 import { useConflicts, useMods } from "../hooks";
 import { useGame } from "../store";
-import { Badge, Button, Card, CharAvatar, Empty, Spinner, Switch } from "../components/ui";
-import NsfwImage from "../components/NsfwImage";
-import { AutoImage } from "../components/RemoteImage";
+import { Badge, Button, Card, CharAvatar, Empty, Spinner } from "../components/ui";
+import GbModCard from "../components/GbModCard";
 import RebindModal from "../components/RebindModal";
-import { cn, errorText, fileUrl, formatNumber } from "../lib/utils";
-import { OTHER_LABEL, useAllCharacters } from "../lib/characters";
+import { errorText } from "../lib/utils";
+import { OTHER_LABEL, useAllCharacters, type CharEntry } from "../lib/characters";
 import type { InstalledMod } from "../types";
 
 export default function CharacterDetail() {
@@ -98,56 +98,59 @@ export default function CharacterDetail() {
     <div>
       <div className="mb-3">{back}</div>
 
-      <div className="flex flex-wrap items-center gap-5 rounded-2xl border border-line bg-panel p-5">
-        <CharAvatar name={entry.name} src={entry.iconUrl} hiRes={entry.hiRes} size={128} />
-        <div className="min-w-0 flex-1">
-          <h1 className="font-display text-[28px] font-semibold leading-tight break-words">{entry.name}</h1>
-          <div className="mt-1 text-sm text-muted">Установлено {myMods.length} · включено {enabledCount}</div>
-          {enabledCount >= 2 && (
-            <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-xs text-warn">
-              <AlertTriangle className="size-3.5" /> Включено несколько модов на одного персонажа
+      <div className="overflow-hidden rounded-2xl border border-line bg-panel">
+        <div className="flex flex-wrap items-center gap-6 p-6">
+          <div className="rounded-full ring-2 ring-accent/60 ring-offset-4 ring-offset-panel">
+            <CharAvatar name={entry.name} src={entry.iconUrl} hiRes={entry.hiRes} size={112} className="!rounded-full" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h1 className="font-display text-3xl font-semibold leading-tight break-words">{entry.name}</h1>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <span className="rounded-full border border-line bg-bg/60 px-3 py-1 text-xs font-medium">Установлено <b className="ml-1 text-accent-2">{myMods.length}</b></span>
+              <span className="rounded-full border border-line bg-bg/60 px-3 py-1 text-xs font-medium">Включено <b className="ml-1 text-accent-2">{enabledCount}</b></span>
+              {entry.categoryId !== null && entry.itemCount > 0 && (
+                <span className="rounded-full border border-line bg-bg/60 px-3 py-1 text-xs font-medium text-muted">{entry.itemCount} на GB</span>
+              )}
             </div>
+            {enabledCount >= 2 && (
+              <div className="mt-3 inline-flex items-center gap-2 rounded-lg border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-xs text-warn">
+                <AlertTriangle className="size-3.5" /> Включено несколько модов на одного персонажа
+              </div>
+            )}
+          </div>
+          {entry.categoryId !== null && (
+            <Button variant="primary" onClick={() => navigate(`/store?category=${entry.categoryId}`)}>
+              <ExternalLink className="size-4" /> Найти на GameBanana
+            </Button>
           )}
         </div>
-        {entry.categoryId !== null && (
-          <Button variant="primary" onClick={() => navigate(`/store?category=${entry.categoryId}`)}>
-            <ExternalLink className="size-4" /> Найти на GameBanana
-          </Button>
-        )}
       </div>
 
       {err && <div className="mt-4 rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger">{err}</div>}
 
-      <h2 className="mt-6 mb-3 font-display text-lg font-semibold">Установленные моды</h2>
+      <h2 className="mt-6 mb-3 font-display text-base font-semibold">Установленные моды</h2>
       {myMods.length === 0 ? (
         <Empty title="Модов не установлено" hint="Найдите моды для этого персонажа на GameBanana." />
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-4">
-          {myMods.map((m) => {
-            const img = fileUrl(m.preview) ?? m.thumbnailUrl ?? undefined;
-            return (
-              <Card key={m.id} className="flex flex-col">
-                <div className="relative aspect-[16/10] bg-panel-2">
-                  {img ? (
-                    <AutoImage src={img} className="absolute inset-0" imgClassName={cn(!m.enabled && "opacity-60 grayscale")} />
-                  ) : (
-                    <div className="absolute inset-0 grid place-items-center text-muted"><ImageOff className="size-8" /></div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 p-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold" title={m.name}>{m.name}</div>
-                    <div className="truncate text-xs text-muted">{m.author ? `by ${m.author}` : "Автор неизвестен"}</div>
-                  </div>
-                  <Switch checked={m.enabled} disabled={busyId === m.id} onChange={(v) => void toggle(m, v)} />
-                </div>
-              </Card>
-            );
-          })}
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-4">
+          {myMods.map((m) => (
+            <ModCard
+              key={m.id}
+              mod={m}
+              charName={isOther ? null : entry.name}
+              charIcon={entry.iconUrl}
+              charHiRes={entry.hiRes}
+              conflicted={conflicts.some((c) => c.mods.includes(m.id))}
+              busy={busyId === m.id}
+              onOpen={m.gbId !== null ? () => navigate(`/store/${m.gbId}`) : undefined}
+              onToggle={(v) => void toggle(m, v)}
+              onOpenFolder={() => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
+            />
+          ))}
         </div>
       )}
 
-      <h2 className="mt-8 mb-3 font-display text-lg font-semibold">Конфликты</h2>
+      <h2 className="mt-8 mb-3 font-display text-base font-semibold">Конфликты</h2>
       {conflictsQ.isLoading ? (
         <Spinner />
       ) : conflicts.length === 0 ? (
@@ -189,28 +192,13 @@ export default function CharacterDetail() {
 
       {entry.categoryId !== null && (popular.isLoading || (popular.data?.records.length ?? 0) > 0) && (
         <>
-          <h2 className="mt-8 mb-3 font-display text-lg font-semibold">Популярное на GameBanana</h2>
+          <div className="mb-3 mt-10 flex items-baseline gap-2"><h2 className="font-display text-base font-semibold">Популярное на GameBanana</h2><span className="text-xs text-muted">по числу скачиваний за всё время</span></div>
           {popular.isLoading ? (
             <Spinner />
           ) : (
-            <div ref={popRef} className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
+            <div ref={popRef} className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-4">
               {popular.data!.records.slice(0, cols * (cols >= 6 ? 1 : 2)).map((m) => (
-                <Card key={m.id} onClick={() => navigate(`/store/${m.id}`)} className="flex flex-col">
-                  <div className="relative aspect-[16/10] bg-panel-2">
-                    {m.thumbnail ? (
-                      <NsfwImage src={m.thumbnail} nsfw={m.nsfw} revealKey={m.id} alt={m.name} className="absolute inset-0" />
-                    ) : (
-                      <div className="absolute inset-0 grid place-items-center text-muted"><ImageOff className="size-8" /></div>
-                    )}
-                  </div>
-                  <div className="p-3 min-w-0">
-                    <div className="truncate text-sm font-semibold" title={m.name}>{m.name}</div>
-                    <div className="truncate text-xs text-muted">
-                      {m.author ? `by ${m.author}` : "Автор неизвестен"}
-                      {m.downloads ? ` · ${formatNumber(m.downloads)} загрузок` : ""}
-                    </div>
-                  </div>
-                </Card>
+                <GbModCard key={m.id} mod={m} installed={mods.some((x) => x.gbId === m.id)} char={isOther ? null : (entry as CharEntry)} onOpen={() => navigate(`/store/${m.id}`)} />
               ))}
             </div>
           )}

@@ -2,7 +2,7 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Copy, FolderOpen, Info } from "lucide-react";
+import { Copy, FolderOpen, Gamepad2, Info, Library, Play, Rocket, Sparkles, type LucideIcon } from "lucide-react";
 import { api } from "../api";
 import { useGames } from "../hooks";
 import { Badge, Button, Card, Input, PageHeader, Select, Spinner, Switch } from "../components/ui";
@@ -95,7 +95,7 @@ function LaunchCard({
   }
 
   return (
-    <div className="py-4 first:pt-0 last:pb-0">
+    <div className="rounded-xl border border-line bg-panel-2/40 p-4">
       <div className="flex flex-wrap items-center gap-3">
         <GameIcon game={game.id} size={28} />
         <span className="min-w-0 flex-1 text-sm font-medium">{game.name}</span>
@@ -212,12 +212,17 @@ function LaunchCard({
   );
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+function Section({ title, hint, icon: Icon, children }: { title: string; hint?: string; icon: LucideIcon; children: ReactNode }) {
   return (
     <Card className="p-5">
-      <div className="mb-4">
-        <h2 className="text-base font-semibold">{title}</h2>
-        {hint && <p className="mt-0.5 text-xs text-muted">{hint}</p>}
+      <div className="mb-4 flex items-start gap-3">
+        <div className="grid size-9 shrink-0 place-items-center rounded-lg text-accent [background:color-mix(in_oklab,var(--color-accent)_14%,transparent)]">
+          <Icon className="size-[18px]" />
+        </div>
+        <div className="min-w-0">
+          <h2 className="font-display text-[15px] font-semibold leading-tight">{title}</h2>
+          {hint && <p className="mt-1 text-xs text-muted">{hint}</p>}
+        </div>
       </div>
       {children}
     </Card>
@@ -346,7 +351,7 @@ export default function Settings() {
   }
 
   return (
-    <div className="max-w-4xl">
+    <div className="max-w-6xl">
       <PageHeader
         title="Настройки"
         subtitle="Папки модов, XXMI Launcher и параметры каталога"
@@ -357,8 +362,10 @@ export default function Settings() {
         <div className="mb-4 rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger">{err}</div>
       )}
 
-      <div className="space-y-5">
+      <div className="grid items-start gap-5 xl:grid-cols-2">
+      <div className="min-w-0 space-y-5">
         <Section
+          icon={FolderOpen}
           title="Папки модов"
           hint="Каталог с папками установленных модов. По умолчанию берётся из XXMI Launcher."
         >
@@ -375,7 +382,7 @@ export default function Settings() {
               {games.map((game) => (
                 <div
                   key={game.id}
-                  className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center"
+                  className="flex flex-col gap-2.5 py-3.5 first:pt-0 last:pb-0"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -384,7 +391,7 @@ export default function Settings() {
                     </div>
                     <div
                       className={cn(
-                        "mt-1 truncate font-mono text-xs",
+                        "mt-1.5 truncate rounded-md border border-line bg-bg/50 px-2 py-1.5 font-mono text-xs",
                         game.modsDir ? "text-muted" : "text-danger/80",
                       )}
                       title={game.modsDir ?? undefined}
@@ -423,13 +430,13 @@ export default function Settings() {
           )}
         </Section>
 
-        <Section title="Игры" hint="Какие игры показывать при выборе и в верхней панели.">
+        <Section icon={Gamepad2} title="Игры" hint="Какие игры показывать при выборе и в верхней панели.">
           <div className="divide-y divide-line">
             {games.map((game) => {
               const visible = settings.visibleGames?.length ? settings.visibleGames : games.map((g) => g.id);
               const on = visible.includes(game.id);
               return (
-                <div key={game.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                <div key={game.id} className="flex h-12 items-center gap-3 first:pt-0">
                   <GameIcon game={game.id} size={28} />
                   <span className="flex-1 text-sm font-medium">{game.name}</span>
                   <Switch
@@ -446,15 +453,8 @@ export default function Settings() {
           </div>
         </Section>
 
-        <Section title="Запуск" hint="Как запускать игру с модами: через XXMI Launcher или через Steam.">
-          <div className="divide-y divide-line">
-            {games.map((game) => (
-              <LaunchCard key={game.id} game={game} settings={settings} persist={persist} />
-            ))}
-          </div>
-        </Section>
-
         <Section
+          icon={Rocket}
           title="XXMI Launcher"
           hint="Если лаунчер установлен в нестандартное место, укажите его папку."
         >
@@ -479,8 +479,10 @@ export default function Settings() {
             <Button onClick={() => void chooseXxmiPath()}>Выбрать…</Button>
           </div>
         </Section>
+      </div>
 
-        <Section title="Каталог" hint="Параметры списка модов с GameBanana.">
+      <div className="min-w-0 space-y-5">
+        <Section icon={Library} title="Каталог" hint="Параметры списка модов с GameBanana.">
           <div className="divide-y divide-line">
             <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
               <div>
@@ -505,7 +507,7 @@ export default function Settings() {
           </div>
         </Section>
 
-        <Section title="О программе">
+        <Section icon={Sparkles} title="О программе">
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between gap-3">
               <span className="text-muted">Версия</span>
@@ -519,6 +521,17 @@ export default function Settings() {
                 открываются в приложении — установка мода в один клик.
               </span>
             </div>
+          </div>
+        </Section>
+      </div>
+      </div>
+
+      <div className="mt-5">
+        <Section icon={Play} title="Запуск" hint="Как запускать игру с модами: через XXMI Launcher или через Steam.">
+          <div className="grid gap-4 xl:grid-cols-2">
+            {games.map((game) => (
+              <LaunchCard key={game.id} game={game} settings={settings} persist={persist} />
+            ))}
           </div>
         </Section>
       </div>

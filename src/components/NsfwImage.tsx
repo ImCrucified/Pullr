@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { api } from "../api";
 import { cn } from "../lib/utils";
 import RemoteImage from "./RemoteImage";
@@ -65,15 +65,14 @@ export default function NsfwImage({
             e.preventDefault();
             reveal(key);
           }}
-          className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/30 text-white cursor-pointer"
+          className="group/nsfw absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[linear-gradient(160deg,color-mix(in_oklab,var(--color-accent)_16%,rgba(8,9,20,0.55)),rgba(8,9,20,0.72))] text-white cursor-pointer backdrop-blur-sm"
           title="Показать изображение"
         >
-          <EyeOff className={compact ? "size-4" : "size-6"} />
+          <EyeOff className={cn("text-white/80", compact ? "size-4" : "size-6")} />
           {!compact && (
-            <>
-              <span className="text-sm font-semibold">18+</span>
-              <span className="text-[11px] text-white/70">Нажмите, чтобы показать</span>
-            </>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/40 px-3 py-1 text-[11px] font-semibold backdrop-blur-md transition-colors group-hover/nsfw:border-accent group-hover/nsfw:bg-accent group-hover/nsfw:text-on-accent">
+              <Eye className="size-3" /> 18+ · показать
+            </span>
           )}
         </div>
       )}

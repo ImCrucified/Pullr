@@ -34,6 +34,7 @@ export default function Layout() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const setGame = useApp((s) => s.setGame);
+  const { pathname } = useLocation();
 
   useEffect(() => {
     const subs = [
@@ -71,8 +72,11 @@ export default function Layout() {
       <div className="relative flex-1 flex flex-col min-w-0">
         <TopBar />
         <StatusBanner />
-        <main className="flex-1 overflow-auto px-7 py-6">
-          <Outlet />
+        {/* bottom padding = dock height (~64px) + its offset (24px) + breathing room */}
+        <main className="flex-1 overflow-auto px-7 pt-6 pb-32">
+          <div key={pathname} className="page-enter">
+            <Outlet />
+          </div>
         </main>
         <LaunchDock />
       </div>

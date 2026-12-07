@@ -1,5 +1,6 @@
 ﻿pub mod conflicts;
 pub mod db;
+pub mod gacha;
 pub mod gamebanana;
 pub mod games;
 pub mod install;
@@ -105,6 +106,20 @@ pub fn run() {
             conflicts::ignore_conflict,
             conflicts::conflict_key_sites,
             conflicts::rebind_key,
+            // gacha/
+            gacha::gacha_accounts,
+            gacha::gacha_set_active,
+            gacha::gacha_rename_account,
+            gacha::gacha_create_account,
+            gacha::gacha_delete_account,
+            gacha::gacha_get_game_dir,
+            gacha::gacha_set_game_dir,
+            gacha::gacha_discover,
+            gacha::gacha_sync,
+            gacha::gacha_stats,
+            gacha::gacha_banner_records,
+            gacha::gacha_import,
+            gacha::gacha_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

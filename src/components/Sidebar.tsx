@@ -1,12 +1,12 @@
 import { NavLink, useNavigate } from "react-router-dom";
-import { AlertTriangle, Download, LayoutDashboard, LayoutGrid, Layers, Library, Settings, Users } from "lucide-react";
+import { AlertTriangle, ChevronsUpDown, Download, LayoutDashboard, LayoutGrid, Layers, Library, Settings, Sparkles, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../lib/utils";
-import { useConflicts, useDownloads, useMods } from "../hooks";
+import { useConflicts, useDownloads, useGames, useMods } from "../hooks";
+import { GAME_META } from "../lib/utils";
+import { PullrLogo } from "./ui";
+import GameIcon from "./GameIcon";
 import { useGame } from "../store";
-
-/** Chamfer mirrored for a right-hand sidebar: cuts top-right and bottom-left. */
-const MIRRORED_CHAMFER = "polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px))";
 
 function Item({ to, icon, label, badge, tone }: { to: string; icon: ReactNode; label: string; badge?: number; tone?: "danger" }) {
   return (
@@ -14,10 +14,10 @@ function Item({ to, icon, label, badge, tone }: { to: string; icon: ReactNode; l
       to={to}
       className={({ isActive }) =>
         cn(
-          "group relative flex items-center gap-3 px-3 h-9 text-[13.5px] transition-colors [&_svg]:size-[17px]",
+          "group relative flex items-center gap-3 px-3 h-10 text-[13.5px] transition-colors [&_svg]:size-[17px]",
           isActive
             ? "text-text [&_svg]:text-accent"
-            : "rounded-md text-muted hover:text-text hover:bg-panel-2",
+            : "rounded-lg text-muted hover:text-text hover:bg-panel-2",
         )
       }
     >
@@ -25,8 +25,8 @@ function Item({ to, icon, label, badge, tone }: { to: string; icon: ReactNode; l
         <>
           {isActive && (
             <>
-              <span className="absolute inset-0 bg-accent/12" style={{ clipPath: MIRRORED_CHAMFER }} />
-              <span className="absolute right-0 top-1.5 bottom-1.5 w-[3px] bg-accent" />
+              <span className="absolute inset-0 rounded-lg bg-gradient-to-l from-transparent to-accent/15" />
+              <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full bg-accent shadow-[0_0_10px_var(--color-accent)]" />
             </>
           )}
           <span className="relative flex flex-1 items-center gap-3">
@@ -36,7 +36,7 @@ function Item({ to, icon, label, badge, tone }: { to: string; icon: ReactNode; l
           {!!badge && (
             <span
               className={cn(
-                "relative min-w-5 px-1.5 text-center text-[11px] font-semibold tabular-nums rounded",
+                "relative min-w-5 px-1.5 py-px text-center text-[11px] font-semibold tabular-nums rounded-md",
                 tone === "danger" ? "bg-danger/20 text-danger" : "bg-panel-2 text-muted group-hover:text-text",
               )}
             >
@@ -51,8 +51,8 @@ function Item({ to, icon, label, badge, tone }: { to: string; icon: ReactNode; l
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="space-y-0.5">
-      <div className="px-3 pt-5 pb-1.5 text-xs text-muted/70">{title}</div>
+    <div className="space-y-1">
+      <div className="px-3 pt-6 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted/60">{title}</div>
       {children}
     </div>
   );
@@ -61,6 +61,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 export default function Sidebar() {
   const game = useGame();
   const navigate = useNavigate();
+  const info = (useGames().data ?? []).find((g) => g.id === game);
   const mods = useMods(game).data ?? [];
   const conflicts = (useConflicts(game).data ?? []).filter((c) => !c.ignored);
   const active = (useDownloads().data ?? []).filter((d) => d.status !== "done" && d.status !== "error");
@@ -68,11 +69,25 @@ export default function Sidebar() {
   return (
     <aside className="w-60 shrink-0 border-l border-line bg-panel/50 flex flex-col">
       <button onClick={() => navigate("/")} className="flex items-center gap-3 px-4 h-16 border-b border-line cursor-pointer text-left" title="Выбрать игру">
-        <div className="chamfer size-9 grid place-items-center bg-accent font-display font-bold text-on-accent">G</div>
-        <div>
-          <div className="font-display text-[15px] font-semibold leading-tight">Pullr</div>
-          <div className="text-[11px] text-muted">версия 0.1</div>
+        <PullrLogo size={34} />
+        <div className="flex items-baseline gap-2">
+          <span className="font-display text-[16px] font-semibold leading-tight">Pullr</span>
+          <span className="text-[10px] text-muted/70">v0.1</span>
         </div>
+      </button>
+      <button
+        onClick={() => navigate("/")}
+        title="Сменить игру"
+        className="group relative mx-3 mt-3 flex items-center gap-3 overflow-hidden rounded-xl border border-accent/25 bg-gradient-to-br from-accent/15 to-transparent p-3 text-left cursor-pointer transition-colors hover:border-accent/60"
+      >
+        <GameIcon game={game} size={40} className="shadow-md shadow-black/40" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13px] font-semibold leading-tight">{info?.shortName ?? GAME_META[game].label}</div>
+          <div className="mt-0.5 text-[11px] text-muted tabular-nums">
+            <span className="text-accent-2">{mods.filter((m) => m.enabled).length}</span> из {mods.length} модов вкл.
+          </div>
+        </div>
+        <ChevronsUpDown className="size-4 shrink-0 text-muted transition-colors group-hover:text-text" />
       </button>
       <nav className="flex-1 overflow-auto px-3 pb-4">
         <Section title="Моды">
@@ -85,6 +100,9 @@ export default function Sidebar() {
           <Item to="/conflicts" icon={<AlertTriangle />} label="Конфликты" badge={conflicts.length} tone="danger" />
           <Item to="/profiles" icon={<Layers />} label="Профили" />
           <Item to="/downloads" icon={<Download />} label="Загрузки" badge={active.length} />
+        </Section>
+        <Section title="Игра">
+          <Item to="/gacha" icon={<Sparkles />} label="История круток" />
         </Section>
       </nav>
       <div className="border-t border-line p-3">

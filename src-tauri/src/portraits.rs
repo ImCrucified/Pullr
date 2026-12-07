@@ -339,6 +339,31 @@ async fn endfield_portraits(state: &AppState) -> Vec<Portrait> {
     index_portraits(entries)
 }
 
+/// Character release times (item_id -> unix seconds) from Nanoka; empty when offline.
+/// Used by the pull history to tell a banner's featured character from off-rate ones.
+pub async fn release_dates(state: &AppState, game: GameId) -> HashMap<String, i64> {
+    let code = match game {
+        GameId::Zzz => "zzz",
+        GameId::Hsr => "hsr",
+        GameId::Genshin => "gi",
+        GameId::Endfield => return HashMap::new(),
+    };
+    load_catalog(state, code)
+        .await
+        .into_iter()
+        .filter_map(|(id, row)| {
+            let release = match &row["release"] {
+                Value::Number(n) => n.as_i64(),
+                Value::String(s) => chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
+                    .ok()
+                    .map(|t| t.and_utc().timestamp()),
+                _ => None,
+            }?;
+            Some((id, release))
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub async fn character_portraits(
     state: State<'_, AppState>,

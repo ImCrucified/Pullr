@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { useGames } from "../hooks";
 import { useApp } from "../store";
-import { Button, Modal, Spinner } from "../components/ui";
+import { Button, Modal, PullrLogo, Spinner } from "../components/ui";
 import GameIcon from "../components/GameIcon";
 import { cn, errorText } from "../lib/utils";
 import { GAME_THEME } from "../lib/theme";
@@ -37,42 +37,42 @@ function GameTile({ game, onPick }: { game: GameInfo; onPick: () => void }) {
       onClick={onPick}
       style={{ "--g": t.accent } as CSSProperties}
       className={cn(
-        "chamfer-lg group relative flex h-72 flex-col overflow-hidden p-6 text-left cursor-pointer",
-        "bg-[color-mix(in_oklab,var(--g)_9%,var(--color-panel))] transition-colors",
-        "hover:bg-[color-mix(in_oklab,var(--g)_18%,var(--color-panel))]",
+        "group relative flex h-[clamp(320px,50vh,400px)] flex-col overflow-hidden rounded-2xl border border-line p-6 text-left cursor-pointer",
+        "bg-[color-mix(in_oklab,var(--g)_5%,var(--color-panel))]",
+        "transition-[border-color,background-color] duration-200 hover:border-[var(--g)] focus-visible:border-[var(--g)]",
       )}
     >
-      {/* soft glow: a blurred copy of the game icon behind the tile content */}
-      <span aria-hidden className="pointer-events-none absolute -left-6 -top-8 opacity-45 blur-2xl transition-opacity group-hover:opacity-70">
-        <GameIcon game={game.id} size={140} />
-      </span>
-      <span className="absolute left-0 top-6 bottom-6 w-1 bg-[var(--g)] opacity-60 transition-opacity group-hover:opacity-100" />
+      <span aria-hidden className="pointer-events-none absolute inset-0 bg-[linear-gradient(160deg,color-mix(in_oklab,var(--g)_14%,transparent)_0%,transparent_60%)]" />
 
-      <div className="relative flex items-center gap-4">
-        <GameIcon game={game.id} size={56} className="shadow-lg shadow-black/30" />
-        <div className="min-w-0 text-xs text-muted">{game.importer}</div>
+      <div className="relative flex items-start justify-between gap-3">
+        <GameIcon game={game.id} size={72} className="shadow-xl shadow-black/50 ring-1 ring-white/15" />
+        <span className="rounded-md bg-bg/60 px-2 py-1 text-[11px] text-muted">{game.importer}</span>
       </div>
-      <div className="relative mt-3 font-display text-[clamp(20px,1.9vw,28px)] font-bold leading-tight break-words text-[var(--g)]">{game.shortName}</div>
-      <span className="relative mt-1 text-sm text-text/85">{game.name}</span>
 
-      <div className="mt-auto">
-        <div className="font-display text-2xl font-semibold tabular-nums">
+      <div className="relative mt-auto">
+        <div className="text-[clamp(26px,2.4vw,34px)] font-semibold leading-none break-words text-[var(--g)]">{game.shortName}</div>
+        <div className="mt-2 text-sm text-text/85">{game.name}</div>
+
+        <div className="mt-5 font-display text-3xl font-semibold tabular-nums">
           {game.modCount}
-          <span className="ml-1.5 font-sans text-sm font-normal text-muted">
+          <span className="ml-2 font-sans text-sm font-normal text-muted">
             {modsWord(game.modCount)}, включено {game.enabledCount}
           </span>
         </div>
-        <div
-          className={cn(
-            "mt-2 flex items-center gap-1.5 text-xs",
-            status.tone === "ok" && "text-ok",
-            status.tone === "warn" && "text-warn",
-            status.tone === "danger" && "text-danger",
-          )}
-        >
-          <span className="size-1.5 shrink-0 rounded-full bg-current" />
-          <span className="truncate" title={status.text}>{status.text}</span>
-          <ChevronRight className="ml-auto size-4 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--g)]" />
+        <div className="mt-4 flex items-center gap-2">
+          <span
+            title={status.text}
+            className={cn(
+              "inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs backdrop-blur-sm",
+              status.tone === "ok" && "border-ok/30 bg-ok/10 text-ok",
+              status.tone === "warn" && "border-warn/30 bg-warn/10 text-warn",
+              status.tone === "danger" && "border-danger/30 bg-danger/10 text-danger",
+            )}
+          >
+            <span className="size-1.5 shrink-0 rounded-full bg-current" />
+            <span className="truncate">{status.text}</span>
+          </span>
+          <ChevronRight className="ml-auto size-5 shrink-0 text-muted transition-transform group-hover:translate-x-1 group-hover:text-[var(--g)]" />
         </div>
       </div>
     </button>
@@ -102,16 +102,17 @@ export default function GameSelect() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col justify-center px-10 py-12">
+    <div className="flex min-h-screen flex-col justify-center px-10 py-10">
       <div className="mx-auto w-full min-w-0 max-w-[1400px]">
-        <div className="mb-10 flex items-end justify-between gap-6">
+        <div className="mb-8 flex items-end justify-between gap-6">
           <div>
             <div className="flex items-center gap-3">
-              <div className="chamfer grid size-10 place-items-center bg-accent font-display font-bold text-on-accent">G</div>
-              <span className="font-display text-lg font-semibold">Pullr</span>
+              <PullrLogo size={40} />
+              <span className="font-display text-xl font-semibold">Pullr</span>
+              <span className="text-xs text-muted/70">v0.1</span>
             </div>
-            <h1 className="mt-8 font-display text-5xl font-bold leading-[1.05]">Какую игру модим?</h1>
-            <p className="mt-3 max-w-xl text-muted">
+            <h1 className="mt-6 font-display text-4xl font-bold leading-[1.05]">Какую игру модим?</h1>
+            <p className="mt-2 max-w-xl text-sm text-muted">
               Моды ставятся в папки XXMI Launcher. Игру можно сменить в любой момент сверху окна.
             </p>
           </div>
@@ -125,7 +126,7 @@ export default function GameSelect() {
         ) : gamesQ.isError ? (
           <div className="rounded-xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">{errorText(gamesQ.error)}</div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-5">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-5">
             {games.map((game) => (
               <GameTile key={game.id} game={game} onPick={() => pick(game.id)} />
             ))}
