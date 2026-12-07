@@ -72,6 +72,7 @@ pub fn run() {
             games::launch_game,
             games::detect_launch,
             games::set_steam_xxmi_option,
+            games::setup_steam_and_launch,
             // library.rs
             library::list_mods,
             library::set_mod_enabled,

@@ -110,8 +110,11 @@ pub fn game_status(state: State<'_, AppState>, game: GameId) -> GameStatus {
         modded_launcher(root.as_deref(), game, importer_enabled)
             .and_then(|_| {
                 let config = launch_config(&settings, game);
-                if config.source == LaunchSource::Steam {
-                    modded_steam_app_id(&config, game)?;
+                // Missing XXMI launch options are registered on launch, so only the App ID matters.
+                if config.source == LaunchSource::Steam
+                    && steam_app_id(&config, detected_steam_game(&config, game).as_ref()).is_none()
+                {
+                    return Err("Укажите Steam App ID в настройках".to_string());
                 }
                 Ok(())
             })
@@ -221,14 +224,58 @@ fn modded_launcher(root: Option<&Path>, game: GameId, importer_enabled: bool) ->
     Ok(exe)
 }
 
-fn modded_steam_app_id(config: &LaunchConfig, game: GameId) -> CmdResult<u32> {
-    let app_id = config.steam_app_id
-        .or_else(|| steam::detect_game(game).map(|steam| steam.app_id))
-        .ok_or("Укажите Steam App ID в настройках")?;
-    if !steam::launch_options(app_id).as_deref().is_some_and(has_xxmi_option) {
-        return Err("Зарегистрируйте параметры запуска XXMI для Steam в настройках".into());
+/// The game XXMI runs is the Steam copy: installed through Steam, and XXMI's game folder (if set)
+/// points into that install.
+fn steam_copy(settings: &Settings, game: GameId, detected: Option<&SteamGame>) -> bool {
+    let Some(steam) = detected else { return false };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    match xxmi_game_folder(settings, game) {
+        Some(folder) => canon(&folder).starts_with(canon(Path::new(&steam.install_dir))),
+        None => true,
     }
-    Ok(app_id)
+}
+
+/// Make sure the Steam launch options wrap the game with XXMI. Steam rewrites its config on exit,
+/// so it can only be edited while Steam is closed; otherwise explain what to do.
+fn ensure_xxmi_launch_options(settings: &Settings, game: GameId, app_id: u32) -> CmdResult<()> {
+    if steam::launch_options(app_id).as_deref().is_some_and(has_xxmi_option) {
+        return Ok(());
+    }
+    let recommended = recommended_options(settings, game);
+    if steam::is_steam_running() {
+        // The frontend turns this into the one-time "restart Steam and play" dialog.
+        return Err(format!("{STEAM_SETUP_REQUIRED}{recommended}"));
+    }
+    steam::update_launch_options(app_id, |old| update_xxmi_options(old, &recommended, game, true)).map_err(err)
+}
+
+/// Error prefix: the Steam copy needs the XXMI launch option and Steam must be closed to save it.
+/// The rest of the message is the option to paste manually.
+const STEAM_SETUP_REQUIRED: &str = "STEAM_SETUP_REQUIRED|";
+
+/// One-time setup for Steam copies: close Steam, register the XXMI launch option, start the game
+/// through Steam (which also starts Steam again).
+#[tauri::command]
+pub async fn setup_steam_and_launch(state: State<'_, AppState>, game: GameId) -> CmdResult<()> {
+    let settings = state.settings.lock().unwrap().clone();
+    let config = launch_config(&settings, game);
+    let detected = detected_steam_game(&config, game);
+    let app_id = steam_app_id(&config, detected.as_ref()).ok_or("Укажите Steam App ID в настройках")?;
+    if steam::is_steam_running() {
+        tauri_plugin_opener::open_url("steam://exit", None::<&str>).map_err(err)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while steam::is_steam_running() {
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Steam не закрылся за минуту. Закройте его вручную и попробуйте снова.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        // Let Steam finish writing its config files before editing them.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let recommended = recommended_options(&settings, game);
+    steam::update_launch_options(app_id, |old| update_xxmi_options(old, &recommended, game, true)).map_err(err)?;
+    tauri_plugin_opener::open_url(format!("steam://rungameid/{app_id}"), None::<&str>).map_err(err)
 }
 
 /// Game install folder configured in XXMI Launcher (`Importers.<IMPORTER>.Importer.game_folder`).
@@ -408,8 +455,12 @@ pub async fn launch_game(state: State<'_, AppState>, game: GameId, modded: Optio
             enabled_importers(root).iter().any(|importer| importer == game_def(game).importer)
         });
         let exe = modded_launcher(root.as_deref(), game, importer_enabled)?;
-        if config.source == LaunchSource::Steam {
-            let app_id = modded_steam_app_id(&config, game)?;
+        // Steam copies refuse to start outside Steam, so they always go through Steam with the
+        // standard XXMI wrapper in the game's launch options (registered here if missing).
+        let detected = detected_steam_game(&config, game);
+        if config.source == LaunchSource::Steam || steam_copy(&settings, game, detected.as_ref()) {
+            let app_id = steam_app_id(&config, detected.as_ref()).ok_or("Укажите Steam App ID в настройках")?;
+            ensure_xxmi_launch_options(&settings, game, app_id)?;
             return tauri_plugin_opener::open_url(format!("steam://rungameid/{app_id}"), None::<&str>)
                 .map_err(err);
         }
@@ -417,7 +468,7 @@ pub async fn launch_game(state: State<'_, AppState>, game: GameId, modded: Optio
     }
 
     let detected = detected_steam_game(&config, game);
-    let app_id = if config.source == LaunchSource::Steam {
+    let app_id = if config.source == LaunchSource::Steam || steam_copy(&settings, game, detected.as_ref()) {
         Some(steam_app_id(&config, detected.as_ref()).ok_or("Укажите Steam App ID в настройках")?)
     } else {
         None

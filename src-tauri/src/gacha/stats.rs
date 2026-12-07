@@ -408,6 +408,11 @@ pub struct RecordView {
     pub fifty_fifty: Option<FiftyFifty>,
 }
 
+/// Banner instance id of a record. ZZZ sends `gacha_id` "0" for every pull, which is no id at all.
+fn instance(r: &Record) -> Option<&str> {
+    r.gacha_id.as_deref().filter(|g| !g.is_empty() && *g != "0")
+}
+
 fn item_key(r: &Record) -> String {
     r.item_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| norm(&r.name))
 }
@@ -426,7 +431,7 @@ fn resolve_odds(game: GameId, def: &BannerDef, pool: &StandardPool, records: &[R
     let mut per_instance: HashMap<&str, u32> = HashMap::new();
     let mut instance_pull: HashMap<&str, u32> = HashMap::new();
     for r in records.iter().filter(|r| !r.free) {
-        if let Some(g) = r.gacha_id.as_deref().filter(|g| !g.is_empty()) {
+        if let Some(g) = instance(r) {
             let n = per_instance.entry(g).or_default();
             *n += 1;
             instance_pull.insert(r.id.as_str(), *n);
@@ -438,7 +443,7 @@ fn resolve_odds(game: GameId, def: &BannerDef, pool: &StandardPool, records: &[R
     // Candidate featured items per banner instance, best guess first.
     let mut groups: HashMap<&str, Vec<&Record>> = HashMap::new();
     for r in &drops {
-        if let Some(g) = r.gacha_id.as_deref().filter(|g| !g.is_empty()) {
+        if let Some(g) = instance(r) {
             groups.entry(g).or_default().push(r);
         }
     }
@@ -475,7 +480,7 @@ fn resolve_odds(game: GameId, def: &BannerDef, pool: &StandardPool, records: &[R
     let mut guarantee = false;
     for r in drops {
         let key = item_key(r);
-        let g = r.gacha_id.as_deref().filter(|g| !g.is_empty());
+        let g = instance(r);
         let table = g.and_then(|g| pool.featured.get(g));
         let capped = def.featured_cap.is_some_and(|cap| {
             g.is_some_and(|g| !featured_got.contains(g))
@@ -606,7 +611,7 @@ pub fn banner_stats(game: GameId, key: &str, pool: &StandardPool, records: &[Rec
         }
     });
     let featured = def.featured_cap.and_then(|cap| {
-        let current = records.iter().rev().find_map(|r| r.gacha_id.clone().filter(|g| !g.is_empty()))?;
+        let current = records.iter().rev().find_map(|r| instance(r).map(String::from))?;
         let mine: Vec<&Record> = records.iter().filter(|r| r.gacha_id.as_deref() == Some(current.as_str())).collect();
         let pool_name = mine.iter().rev().find_map(|r| {
             let raw: serde_json::Value = serde_json::from_str(r.raw.as_deref()?).ok()?;
@@ -901,6 +906,27 @@ mod tests {
         let f = s.featured.unwrap();
         assert_eq!((f.pulls, f.cap, f.obtained, f.supply), (5, 80, false, Some(10)));
         assert_eq!(f.milestones.iter().map(|m| m.at).collect::<Vec<_>>(), vec![100, 180]);
+    }
+
+    #[test]
+    fn zzz_zero_gacha_id_is_not_one_shared_banner() {
+        use FiftyFifty::*;
+        // ZZZ: every record has gacha_id "0". Nekomata (standard) lost, Remiella guaranteed,
+        // then a different limited agent is a won 50/50, not a loss against Remiella.
+        let mut recs = build(&[(63, 4, "Нэкомата"), (82, 4, "Ремиэлла"), (82, 4, "Рассвет")]);
+        for x in &mut recs {
+            x.banner_type = "2".into();
+            x.gacha_id = Some("0".into());
+            if x.name == "Junk" {
+                x.rank = 2;
+            }
+        }
+        recs[62].item_id = Some("1021".into());
+        recs[144].item_id = Some("1581".into());
+        recs[226].item_id = Some("1601".into());
+        let s = banner_stats(GameId::Zzz, "2", &StandardPool::new(GameId::Zzz, &recs), &recs);
+        let res: Vec<_> = s.top_drops.iter().rev().map(|d| d.fifty_fifty).collect();
+        assert_eq!(res, vec![Some(Lost), Some(Guaranteed), Some(Won)]);
     }
 
     #[test]

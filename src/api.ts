@@ -17,6 +17,7 @@ export const api = {
   launchGame: (game: GameId, modded = true) => invoke<void>("launch_game", { game, modded }),
   detectLaunch: (game: GameId) => invoke<LaunchInfo>("detect_launch", { game }),
   setSteamXxmiOption: (game: GameId, enabled: boolean) => invoke<void>("set_steam_xxmi_option", { game, enabled }),
+  setupSteamAndLaunch: (game: GameId) => invoke<void>("setup_steam_and_launch", { game }),
 
   // library
   listMods: (game: GameId) => invoke<InstalledMod[]>("list_mods", { game }),
