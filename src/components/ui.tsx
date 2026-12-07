@@ -143,7 +143,7 @@ export function Tabs<T extends string>({ value, onChange, items }: { value: T; o
   );
 }
 
-export function Select<T extends string | number>({ value, onChange, options, className }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[]; className?: string }) {
+export function Select<T extends string | number>({ value, onChange, options, className }: { value: T; onChange: (v: T) => void; options: { value: T; label: string; disabled?: boolean }[]; className?: string }) {
   return (
     <select
       value={String(value)}
@@ -154,7 +154,7 @@ export function Select<T extends string | number>({ value, onChange, options, cl
       className={cn("h-9 rounded-lg bg-panel border border-line px-3 text-sm text-text outline-none focus:border-accent cursor-pointer", className)}
     >
       {options.map((o) => (
-        <option key={String(o.value)} value={String(o.value)}>{o.label}</option>
+        <option key={String(o.value)} value={String(o.value)} disabled={o.disabled}>{o.label}</option>
       ))}
     </select>
   );
@@ -177,33 +177,39 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
 /** Character portrait. hiRes -> full-size cover; GB icon (small) -> natural size on a tinted tile, never upscaled. */
 export function CharAvatar({ name, src, hiRes, size, className }: { name: string; src?: string | null; hiRes: boolean; size: number; className?: string }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
+  // reset on src change, then re-check: a cached image may already be complete (its load event is not re-fired)
+  useLayoutEffect(() => {
+    setFailed(false);
+    const img = imgRef.current;
+    setLoaded(!!img && img.complete && img.naturalWidth > 0);
+  }, [src]);
+  // fail-safe: never keep the image invisible forever
+  useEffect(() => {
+    if (loaded || failed || !src) return;
+    const t = setTimeout(() => setLoaded(true), 4000);
+    return () => clearTimeout(t);
+  }, [src, loaded, failed]);
   const radius = size >= 48 ? "rounded-xl" : "rounded-md";
   const box = { width: size, height: size };
-  if (!src || failed) {
-    return (
-      <div
-        style={box}
-        className={cn("grid shrink-0 place-items-center bg-[color-mix(in_oklab,var(--color-accent)_14%,var(--color-panel-2))] font-display font-bold text-accent/70", radius, className)}
-      >
-        <span style={{ fontSize: Math.max(10, size * 0.4) }}>{(name || "?").trim().charAt(0).toUpperCase()}</span>
-      </div>
-    );
-  }
-  if (hiRes) {
-    return (
-      <img src={src} alt="" loading="lazy" style={box} onError={() => setFailed(true)}
-        className={cn("shrink-0 object-cover object-top bg-panel-2", radius, className)} />
-    );
-  }
-  return (
+  const tint = "bg-[color-mix(in_oklab,var(--color-accent)_14%,var(--color-panel-2))]";
+  const initial = (
     <div
       style={box}
-      className={cn("grid shrink-0 place-items-center overflow-hidden bg-[color-mix(in_oklab,var(--color-accent)_14%,var(--color-panel-2))]", radius, className)}
+      className={cn("grid shrink-0 place-items-center font-display font-bold text-accent/70", tint, radius, className)}
     >
-      <img src={src} alt="" loading="lazy" onError={() => setFailed(true)}
-        style={{ maxWidth: Math.min(64, size), maxHeight: Math.min(64, size) }}
-        className={cn("object-contain", radius)} />
+      <span style={{ fontSize: Math.max(10, size * 0.4) }}>{(name || "?").trim().charAt(0).toUpperCase()}</span>
+    </div>
+  );
+  if (!src || failed) return initial;
+  const fade = cn("transition-opacity duration-300", loaded ? "opacity-100" : "opacity-0");
+  return (
+    <div style={box} className={cn("relative grid shrink-0 place-items-center overflow-hidden", tint, radius, className)}>
+      {!loaded && <div aria-hidden className={cn("shimmer absolute inset-0", radius)} />}
+      <img ref={imgRef} src={src} alt="" decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)}
+        style={hiRes ? box : { maxWidth: Math.min(64, size), maxHeight: Math.min(64, size) }}
+        className={cn(hiRes ? "object-cover object-top" : "object-contain", fade, radius)} />
     </div>
   );
 }

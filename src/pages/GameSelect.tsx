@@ -50,12 +50,10 @@ function GameTile({ game, onPick }: { game: GameInfo; onPick: () => void }) {
 
       <div className="relative flex items-center gap-4">
         <GameIcon game={game.id} size={56} className="shadow-lg shadow-black/30" />
-        <div className="min-w-0">
-          <div className="text-xs text-muted">{game.importer}</div>
-          <div className="mt-1 truncate font-display text-[30px] font-bold leading-none text-[var(--g)]">{game.shortName}</div>
-        </div>
+        <div className="min-w-0 text-xs text-muted">{game.importer}</div>
       </div>
-      <span className="relative mt-2 text-sm text-text/85">{game.name}</span>
+      <div className="relative mt-3 font-display text-[clamp(20px,1.9vw,28px)] font-bold leading-tight break-words text-[var(--g)]">{game.shortName}</div>
+      <span className="relative mt-1 text-sm text-text/85">{game.name}</span>
 
       <div className="mt-auto">
         <div className="font-display text-2xl font-semibold tabular-nums">
@@ -105,7 +103,7 @@ export default function GameSelect() {
 
   return (
     <div className="flex min-h-screen flex-col justify-center px-10 py-12">
-      <div className="mx-auto w-full max-w-6xl">
+      <div className="mx-auto w-full min-w-0 max-w-[1400px]">
         <div className="mb-10 flex items-end justify-between gap-6">
           <div>
             <div className="flex items-center gap-3">
@@ -127,7 +125,7 @@ export default function GameSelect() {
         ) : gamesQ.isError ? (
           <div className="rounded-xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">{errorText(gamesQ.error)}</div>
         ) : (
-          <div className="grid grid-cols-2 gap-5 lg:grid-cols-4">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-5">
             {games.map((game) => (
               <GameTile key={game.id} game={game} onPick={() => pick(game.id)} />
             ))}

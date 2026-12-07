@@ -159,7 +159,14 @@ fn find_game_in(root: &Path, game: GameId, app_id: Option<u32>) -> Option<SteamG
                 continue;
             }
             let install_dir = apps.join("common").join(folder);
-            let exe = known_game_exe(&install_dir, game).or_else(|| {
+            if !install_dir.is_dir() {
+                continue;
+            }
+            let known_exe = known_game_exe(&install_dir, game);
+            if !matches_name && known_exe.is_none() {
+                continue;
+            }
+            let exe = known_exe.or_else(|| {
                 fs::read_dir(&install_dir)
                     .ok()?
                     .flatten()
@@ -186,78 +193,49 @@ fn find_game_in(root: &Path, game: GameId, app_id: Option<u32>) -> Option<SteamG
     without_exe
 }
 
-fn local_configs() -> Result<Vec<PathBuf>> {
-    let userdata = steam_root().join("userdata");
-    let accounts = match fs::read_dir(&userdata) {
-        Ok(accounts) => accounts,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).context("Не удалось прочитать папку Steam userdata"),
-    };
-    let mut configs = Vec::new();
-    for account in accounts {
-        let account = account?;
-        if account
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-            .is_none()
-        {
-            continue;
-        }
-        let config = account.path().join("config/localconfig.vdf");
-        match config.metadata() {
-            Ok(metadata) if metadata.is_file() => {
-                configs.push((metadata.modified().ok(), config));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Не удалось прочитать {}", config.display()))
-            }
-        }
-    }
-    configs.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
-    Ok(configs.into_iter().map(|(_, config)| config).collect())
+fn steam_account_id(steam_id: u64) -> Option<u32> {
+    let id = u32::try_from(steam_id.checked_sub(76561197960265728)?).ok()?;
+    (id != 0).then_some(id)
 }
 
-fn active_account() -> Option<u32> {
-    let output = windows_command("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Valve\Steam\ActiveProcess",
-            "/v",
-            "ActiveUser",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let (_, value) = text.lines().find_map(|line| line.split_once("REG_DWORD"))?;
-    let account = u32::from_str_radix(value.trim().strip_prefix("0x")?, 16).ok()?;
-    (account != 0).then_some(account)
+fn selected_account(root: &Path) -> Result<(PathBuf, Option<String>)> {
+    let logins = root.join("config/loginusers.vdf");
+    let read_error = || format!("Не удалось прочитать {}", logins.display());
+    let text = fs::read_to_string(&logins).with_context(read_error)?;
+    let vdf = parse(&text).with_context(read_error)?;
+    let users = vdf.get("users").and_then(Value::object);
+    let (id, _, _, persona) = users
+        .into_iter()
+        .flat_map(|users| &users.entries)
+        .filter_map(|(id, user)| {
+            let id = steam_account_id(id.parse().ok()?)?;
+            let user = user.object()?;
+            let recent = user.get("MostRecent").and_then(Value::string) == Some("1");
+            let timestamp = user.get("Timestamp").and_then(Value::string)
+                .and_then(|timestamp| timestamp.parse::<u64>().ok()).unwrap_or_default();
+            let persona = user.get("PersonaName").and_then(Value::string)
+                .filter(|name| !name.trim().is_empty()).map(String::from);
+            Some((id, recent, timestamp, persona))
+        })
+        .max_by_key(|&(id, recent, timestamp, _)| (recent, timestamp, id))
+        .ok_or_else(|| anyhow!("В loginusers.vdf не найден аккаунт Steam"))?;
+    Ok((root.join(format!("userdata/{id}/config/localconfig.vdf")), persona))
+}
+
+pub(crate) fn account_launch_options(app_id: Option<u32>) -> (Option<String>, Option<String>) {
+    let Ok((path, persona)) = selected_account(&steam_root()) else {
+        return (None, None);
+    };
+    let options = app_id.and_then(|id| {
+        let text = fs::read_to_string(path).ok()?;
+        let vdf = parse(&text).ok()?;
+        current_options(&vdf, &id.to_string()).map(String::from)
+    });
+    (persona, options)
 }
 
 pub fn launch_options(app_id: u32) -> Option<String> {
-    let configs = local_configs().ok()?;
-    let active = active_account().map(|account| account.to_string());
-    let config = configs
-        .iter()
-        .find(|config| {
-            let account = config
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::file_name);
-            active
-                .as_deref()
-                .is_some_and(|active| account == Some(active.as_ref()))
-        })
-        .or_else(|| configs.first())?;
-    let text = fs::read_to_string(config).ok()?;
-    let vdf = parse(&text).ok()?;
-    current_options(&vdf, &app_id.to_string()).map(String::from)
+    account_launch_options(Some(app_id)).1
 }
 
 #[allow(dead_code)]
@@ -273,40 +251,32 @@ pub fn update_launch_options(
         .lock()
         .map_err(|_| anyhow!("Не удалось заблокировать настройки Steam"))?;
     require_steam_closed()?;
-    let configs = local_configs()?;
-    if configs.is_empty() {
-        bail!("Файл localconfig.vdf не найден. Войдите в Steam, затем закройте его и повторите.");
-    }
+    let (path, _) = selected_account(&steam_root())?;
     let app_id = app_id.to_string();
-    let mut pending = Vec::new();
-    for path in configs {
-        let read_error = || format!("Не удалось прочитать {}", path.display());
-        let text = fs::read_to_string(&path).with_context(read_error)?;
-        let vdf = parse(&text).with_context(read_error)?;
-        let old = current_options(&vdf, &app_id);
-        let new = update(old);
-        if old != new.as_deref() {
-            let edited = edit_options(&text, &vdf, &app_id, new.as_deref())?;
-            let mut backup = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            backup.write_all(text.as_bytes())?;
-            backup.as_file().sync_all()?;
-            let mut replacement = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            replacement.write_all(edited.as_bytes())?;
-            replacement.as_file().sync_all()?;
-            pending.push((path, backup, replacement));
-        }
+    let read_error = || format!("Не удалось прочитать {}", path.display());
+    let text = fs::read_to_string(&path).with_context(read_error)?;
+    let vdf = parse(&text).with_context(read_error)?;
+    let old = current_options(&vdf, &app_id);
+    let new = update(old);
+    if old == new.as_deref() {
+        return Ok(());
     }
-    for (path, backup, replacement) in pending {
-        require_steam_closed()?;
-        backup
-            .persist(path.with_extension("vdf.bak"))
-            .map_err(|error| error.error)
-            .with_context(|| format!("Не удалось сохранить копию {}", path.display()))?;
-        replacement
-            .persist(&path)
-            .map_err(|error| error.error)
-            .with_context(|| format!("Не удалось обновить {}", path.display()))?;
-    }
+    let edited = edit_options(&text, &vdf, &app_id, new.as_deref())?;
+    let mut backup = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    backup.write_all(text.as_bytes())?;
+    backup.as_file().sync_all()?;
+    let mut replacement = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    replacement.write_all(edited.as_bytes())?;
+    replacement.as_file().sync_all()?;
+    require_steam_closed()?;
+    backup
+        .persist(path.with_extension("vdf.bak"))
+        .map_err(|error| error.error)
+        .with_context(|| format!("Не удалось сохранить копию {}", path.display()))?;
+    replacement
+        .persist(&path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("Не удалось обновить {}", path.display()))?;
     Ok(())
 }
 
@@ -639,6 +609,34 @@ mod tests {
     }
 
     #[test]
+    fn converts_steam_id64_to_userdata_id() {
+        assert_eq!(steam_account_id(76561197960265729), Some(1));
+        assert_eq!(steam_account_id(76561198000000000), Some(39734272));
+        assert_eq!(steam_account_id(76561197960265728 + u64::from(u32::MAX)), Some(u32::MAX));
+        assert_eq!(steam_account_id(76561197960265727), None);
+        assert_eq!(steam_account_id(76561197960265728), None);
+        assert_eq!(steam_account_id(u64::MAX), None);
+    }
+
+    #[test]
+    fn selects_most_recent_login_then_falls_back_to_highest_timestamp() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("config")).unwrap();
+        let logins = root.join("config/loginusers.vdf");
+        let text = r#"users {
+            "76561197960265729" { "PersonaName" "Текущий" "MostRecent" "1" "Timestamp" "30" }
+            "76561197960265730" { "PersonaName" "Другой" "MostRecent" "0" "Timestamp" "100" }
+        }"#;
+        fs::write(&logins, text).unwrap();
+        assert_eq!(selected_account(root).unwrap(),
+            (root.join("userdata/1/config/localconfig.vdf"), Some("Текущий".into())));
+        fs::write(&logins, text.replace(r#""MostRecent" "1""#, r#""MostRecent" "0""#)).unwrap();
+        assert_eq!(selected_account(root).unwrap(),
+            (root.join("userdata/2/config/localconfig.vdf"), Some("Другой".into())));
+    }
+
+    #[test]
     fn detects_manifests_in_a_secondary_library() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("Steam");
@@ -674,5 +672,8 @@ mod tests {
             Some(install.join("YuanShen.exe").as_path())
         );
         assert!(find_game_in(&root, GameId::Zzz, None).is_none());
+        assert!(find_game_in(&root, GameId::Zzz, Some(42)).is_none());
+        fs::remove_dir_all(install).unwrap();
+        assert!(find_game_in(&root, GameId::Genshin, Some(42)).is_none());
     }
 }

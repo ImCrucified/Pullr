@@ -322,6 +322,8 @@ pub struct SteamGame {
 #[serde(rename_all = "camelCase")]
 pub struct LaunchInfo {
     pub steam: Option<SteamGame>,
+    pub steam_found: bool,
+    pub steam_account: Option<String>,
     pub steam_running: bool,
     pub launch_options: Option<String>,
     pub xxmi_option_registered: bool,

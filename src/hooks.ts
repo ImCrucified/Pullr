@@ -63,9 +63,37 @@ export const useGbCharacters = (game: GameId) =>
   useQuery({ queryKey: ["gb-characters", game], queryFn: () => api.gbCharacters(game), staleTime: 900_000, refetchOnMount: "always" });
 export const useGbDetail = (gbId: number) =>
   useQuery({ queryKey: ["gb-detail", gbId], queryFn: () => api.gbModDetail(gbId), staleTime: 300_000 });
+const portraitsLsKey = (game: GameId) => `pullr.portraits.${game}`;
+function readPortraits(game: GameId): Portrait[] | undefined {
+  try {
+    const raw = localStorage.getItem(portraitsLsKey(game));
+    if (!raw) return undefined;
+    const v = JSON.parse(raw) as { t: number; d: Portrait[] };
+    return Array.isArray(v.d) && v.d.length ? v.d : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function writePortraits(game: GameId, d: Portrait[]) {
+  try {
+    if (d.length) localStorage.setItem(portraitsLsKey(game), JSON.stringify({ t: Date.now(), d }));
+  } catch { /* quota / unavailable */ }
+}
+
 export const usePortraits = (game: GameId) =>
   useQuery({
     queryKey: ["portraits", game],
-    queryFn: () => api.characterPortraits(game).catch(() => [] as Portrait[]),
+    queryFn: async () => {
+      const fresh = await api.characterPortraits(game).catch(() => [] as Portrait[]);
+      if (fresh.length) {
+        writePortraits(game, fresh);
+        return fresh;
+      }
+      return readPortraits(game) ?? fresh;
+    },
+    initialData: () => readPortraits(game),
+    // stored data is shown instantly but always refreshed in the background
+    initialDataUpdatedAt: 0,
+    placeholderData: (prev) => prev,
     staleTime: 86_400_000,
   });

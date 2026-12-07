@@ -66,6 +66,16 @@ input, textarea { user-select: text; }
 ::-webkit-scrollbar-thumb { background: #2c3163; border-radius: 8px; border: 2px solid var(--color-bg); }
 ::-webkit-scrollbar-track { background: transparent; }
 
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.shimmer {
+  background: linear-gradient(100deg, var(--color-panel-2) 30%, color-mix(in oklab, var(--color-line) 70%, var(--color-panel-2)) 50%, var(--color-panel-2) 70%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
 .gb-html img { max-width: 100%; border-radius: 8px; }
 .gb-html a { color: var(--color-accent-2); }
 .gb-html p { margin: 0.5em 0; }

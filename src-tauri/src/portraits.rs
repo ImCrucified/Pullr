@@ -162,29 +162,43 @@ pub struct Portrait {
     pub aliases: Vec<String>,
 }
 
+fn valid_portrait_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.contains(['_', '{', '}'])
+        && name.chars().any(char::is_alphabetic)
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "nickname" | "test" | "test character" | "placeholder" | "dummy"
+        )
+}
+
 /// One entry per character: `(display name, all known names, url)`.
 fn index_portraits(
     entries: impl IntoIterator<Item = (String, Vec<String>, String)>,
 ) -> Vec<Portrait> {
     let mut portraits: Vec<Portrait> = Vec::new();
+    let mut display_keys: HashMap<String, usize> = HashMap::new();
     let mut claimed: HashMap<String, usize> = HashMap::new();
     let mut first_names: HashMap<String, Option<usize>> = HashMap::new();
     for (display, names, url) in entries {
         let key = normalize(&display);
-        if key.is_empty() || key == "nickname" {
+        if key.is_empty() || !valid_portrait_name(&display) {
             continue;
         }
-        let index = portraits.len();
-        portraits.push(Portrait {
-            key: key.clone(),
-            name: display.trim().to_string(),
-            url,
-            aliases: Vec::new(),
+        let index = *display_keys.entry(key.clone()).or_insert_with(|| {
+            let index = portraits.len();
+            portraits.push(Portrait {
+                key: key.clone(),
+                name: display.trim().to_string(),
+                url,
+                aliases: Vec::new(),
+            });
+            index
         });
         claimed.entry(key.clone()).or_insert(index);
         for name in std::iter::once(&display).chain(names.iter()) {
             let alias = normalize(name);
-            if alias.is_empty() || alias == "nickname" {
+            if alias.is_empty() || !valid_portrait_name(name) {
                 continue;
             }
             if claimed.get(&alias).copied().unwrap_or(index) == index
@@ -239,8 +253,12 @@ fn portrait_urls(game: GameId, catalog: &BTreeMap<String, Value>) -> Vec<Portrai
             || en.is_empty()
             || en.contains('{')
             || en.eq_ignore_ascii_case("traveler");
-        let display = match extra.first() {
-            Some(alias) if prefer_alias => alias.clone(),
+        let display = match (game, id.parse::<u32>().ok(), extra.first()) {
+            (GameId::Hsr, Some(id @ 8001..=8010), _) => {
+                if id % 2 == 1 { "Caelus".into() } else { "Stelle".into() }
+            }
+            (GameId::Hsr, Some(1224), Some(alias)) => alias.clone(),
+            (_, _, Some(alias)) if prefer_alias => alias.clone(),
             _ => en.clone(),
         };
         let names = std::iter::once(en).chain(extra).collect();
@@ -406,6 +424,42 @@ mod tests {
         assert!(!hsr.contains_key("dan"));
         assert!(!hsr.contains_key("nickname"));
         assert!(hsr_list.iter().all(|p| !p.name.contains('{')));
+    }
+
+    #[test]
+    fn keeps_proper_names_and_collapses_duplicate_proxies_and_travelers() {
+        let zzz = portrait_urls(
+            GameId::Zzz,
+            &BTreeMap::from([
+                ("1".into(), json!({"en": "Avatar_Female_Size03_Secilia", "icon": "IconRole1"})),
+                ("2".into(), json!({"en": "Avatar_Male_Size01", "icon": "IconRole2"})),
+                ("3".into(), json!({"en": "123 !", "icon": "IconRole3"})),
+                ("4".into(), json!({"en": "Placeholder", "icon": "IconRole4"})),
+                ("5".into(), json!({"en": "Belle", "icon": "IconRole5"})),
+                ("6".into(), json!({"en": "Belle", "icon": "IconRole6"})),
+            ]),
+        );
+        assert_eq!(zzz.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Belle", "Wise"]);
+
+        let hsr = portrait_urls(
+            GameId::Hsr,
+            &(8001..=8010).map(|id| (id.to_string(), json!({"en": "{NICKNAME}"}))).collect(),
+        );
+        assert_eq!(hsr.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Caelus", "Stelle"]);
+        let urls = lookup(&hsr);
+        assert_eq!(urls["trailblazerharmony"], urls["caelus"]);
+        assert_eq!(urls["stelleelation"], urls["stelle"]);
+
+        let genshin = portrait_urls(
+            GameId::Genshin,
+            &BTreeMap::from([
+                ("10000005-2".into(), json!({"en": "Traveler", "icon": "UI_AvatarIcon_PlayerBoy"})),
+                ("10000005-3".into(), json!({"en": "Traveler", "icon": "UI_AvatarIcon_PlayerBoy"})),
+                ("10000007-2".into(), json!({"en": "Traveler", "icon": "UI_AvatarIcon_PlayerGirl"})),
+                ("10000135".into(), json!({"en": "Traveler", "icon": "UI_AvatarIcon_PlayerGirl"})),
+            ]),
+        );
+        assert_eq!(genshin.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Aether", "Lumine", "Paimon"]);
     }
 
     #[test]

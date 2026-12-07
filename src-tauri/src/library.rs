@@ -633,6 +633,23 @@ struct AutoLinkCandidate {
     author: Option<String>,
     thumbnail_url: Option<String>,
     category_name: Option<String>,
+    score: f64,
+}
+
+const AUTO_LINK_THRESHOLD: f64 = 0.85;
+const SUGGESTION_THRESHOLD: f64 = 0.45;
+
+fn link_tokens(name: &str) -> Vec<String> {
+    static CAMEL_CASE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(\p{Ll}|\p{N})(\p{Lu})").expect("valid case boundary regex"));
+    static ACRONYM: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(\p{Lu})(\p{Lu}\p{Ll})").expect("valid acronym boundary regex"));
+    let name = ACRONYM.replace_all(name, "${1} ${2}");
+    let name = CAMEL_CASE.replace_all(&name, "${1} ${2}");
+    name.split(|c: char| !c.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 fn normalize_link_name(name: &str) -> String {
@@ -663,6 +680,91 @@ fn name_similarity(left: &str, right: &str) -> f64 {
         return 0.0;
     }
     (longest - distances[right.len()]) as f64 / longest as f64
+}
+
+fn link_name_score(left: &[String], right: &[String]) -> f64 {
+    let left_joined = left.concat();
+    let right_joined = right.concat();
+    let similarity = name_similarity(&left_joined, &right_joined);
+    if similarity == 1.0 {
+        return 1.0;
+    }
+    let left: std::collections::HashSet<_> = left.iter().collect();
+    let right: std::collections::HashSet<_> = right.iter().collect();
+    let total = left.union(&right).count();
+    if total == 0 {
+        return 0.0;
+    }
+    let overlap = left.intersection(&right).count() as f64 / total as f64;
+    let score = overlap * 0.8 + similarity * 0.2;
+    if similarity >= 0.8 {
+        score.max(similarity * 0.92)
+    } else {
+        score
+    }
+}
+
+fn named_character(name: &[String], characters: &[(u64, Vec<String>)]) -> Option<u64> {
+    let contains = |tokens: &[String]| {
+        !tokens.is_empty() && name.windows(tokens.len()).any(|window| window == tokens)
+    };
+    let mut best = None;
+    let mut best_length = 0;
+    for (id, tokens) in characters {
+        let length = if contains(tokens) {
+            tokens.len()
+        } else if tokens.first().is_some_and(|first| {
+            first.chars().count() >= 4
+                && contains(std::slice::from_ref(first))
+                && characters.iter().filter(|(_, other)| other.first() == Some(first)).count() == 1
+        }) {
+            1
+        } else {
+            continue;
+        };
+        if length > best_length {
+            best = Some(*id);
+            best_length = length;
+        } else if length == best_length {
+            best = None;
+        }
+    }
+    best
+}
+
+fn auto_link_score(
+    names: &[Vec<String>],
+    character: Option<u64>,
+    author: Option<&str>,
+    candidate: &GbModSummary,
+    characters: &[(u64, Vec<String>)],
+) -> f64 {
+    let title = link_tokens(&clean_import_name(&candidate.name));
+    let title_words: Vec<_> = title.iter().filter(|token| *token != "mod").cloned().collect();
+    let name_score = names
+        .iter()
+        .map(|name| link_name_score(name, &title_words))
+        .fold(0.0_f64, f64::max);
+    let candidate_character = candidate.category_id
+        .filter(|id| characters.iter().any(|(character, _)| character == id))
+        .or_else(|| candidate.category_name.as_deref().and_then(|name| {
+            let tokens = link_tokens(name);
+            characters.iter().find(|(_, character)| character == &tokens).map(|(id, _)| *id)
+        }))
+        .or_else(|| named_character(&title, characters));
+    let character_score = match (character, candidate_character) {
+        (Some(local), Some(remote)) if local == remote => 0.10,
+        (Some(_), Some(_)) => -0.65,
+        _ => 0.0,
+    };
+    let author_score = match (author, candidate.author.as_deref()) {
+        (Some(local), Some(remote)) => {
+            let local = normalize_link_name(local);
+            if !local.is_empty() && local == normalize_link_name(remote) { 0.05 } else { 0.0 }
+        }
+        _ => 0.0,
+    };
+    (name_score * AUTO_LINK_THRESHOLD + character_score + author_score).clamp(0.0, 1.0)
 }
 
 #[tauri::command]
@@ -703,59 +805,53 @@ pub async fn auto_link(
         return Ok(report);
     }
     let characters = gamebanana::characters(&state, game).await?;
+    let character_names: Vec<_> = characters.iter()
+        .map(|character| (character.category_id, link_tokens(&character.name)))
+        .collect();
     let mut searched = false;
     for (m, key, _) in mods.into_iter().take(25) {
         let path = Path::new(&m.path);
-        let folder_name = clean_import_name(&m.folder);
-        let external_name = read_external_meta(path, "mod.json").name;
-        let external_name = external_name.as_deref().map(str::trim);
-        let folder_query = Some(folder_name.as_str())
-            .filter(|folder| external_name.is_none_or(|name| !name.eq_ignore_ascii_case(folder)));
+        let folder_tokens = link_tokens(&strip_disabled(&m.folder));
+        let character = m.character.as_deref()
+            .filter(|name| !is_sentinel_character(name))
+            .and_then(|name| named_character(&link_tokens(name), &character_names))
+            .or_else(|| named_character(&folder_tokens, &character_names));
+        let external = read_external_meta(path, "mod.json");
         let mut names = Vec::new();
         let mut matches = HashMap::new();
-        for query in [external_name, folder_query].into_iter().flatten() {
-            let normalized = normalize_link_name(query);
-            if normalized.is_empty() {
+        for label in [external.name.as_deref(), Some(m.name.as_str()), Some(m.folder.as_str())]
+            .into_iter().flatten() {
+            let mut tokens = link_tokens(&clean_import_name(label));
+            let query = tokens.join(" ");
+            tokens.retain(|token| token != "mod");
+            if tokens.is_empty() || names.contains(&tokens) {
                 continue;
             }
-            names.push(normalized);
+            names.push(tokens);
             if searched {
                 tokio::time::sleep(Duration::from_millis(350)).await;
             }
-            for candidate in gamebanana::search(&state, game, query).await? {
+            for candidate in gamebanana::search(&state, game, &query).await? {
                 matches.entry(candidate.id).or_insert(candidate);
             }
             searched = true;
         }
         let mut matches: Vec<_> = matches
             .into_values()
-            .map(|candidate| {
-                let name = normalize_link_name(&candidate.name);
-                let similarity = names
-                    .iter()
-                    .map(|query| name_similarity(query, &name))
-                    .fold(0.0_f64, f64::max);
-                (similarity, candidate)
+            .filter_map(|candidate| {
+                let score = auto_link_score(
+                    &names, character, m.author.as_deref(), &candidate, &character_names,
+                );
+                (score >= SUGGESTION_THRESHOLD).then_some((score, candidate))
             })
             .collect();
         matches.sort_by(|(left, a), (right, b)| {
             right.total_cmp(left).then_with(|| a.id.cmp(&b.id))
         });
-        let mut exact = matches.iter().filter(|(score, _)| *score == 1.0);
-        let confident = if let Some((_, candidate)) = exact.next() {
-            exact.next().is_none().then_some(candidate)
-        } else {
-            let mut similar = matches.iter().filter(|(score, candidate)| {
-                *score >= 0.8
-                    && characters
-                        .iter()
-                        .any(|character| Some(character.category_id) == candidate.category_id)
-            });
-            similar
-                .next()
-                .filter(|_| similar.next().is_none())
-                .map(|(_, candidate)| candidate)
-        };
+        let confident = matches.first()
+            .filter(|(score, _)| *score >= AUTO_LINK_THRESHOLD)
+            .filter(|(score, _)| matches.get(1).is_none_or(|(next, _)| next < score))
+            .map(|(_, candidate)| candidate);
         if let Some(candidate) = confident {
             let summary = gamebanana::fetch_detail(&state, candidate.id).await?.summary;
             if let Some(path) = find_mod_path(&mods_dir, &m.id) {
@@ -768,18 +864,19 @@ pub async fn auto_link(
                     emit_mods_changed(&app, game);
                 }
             }
-        } else if !matches.is_empty() {
+        } else {
             report.suggestions.push(AutoLinkSuggestion {
                 mod_id: m.id,
                 candidates: matches
                     .into_iter()
                     .take(3)
-                    .map(|(_, candidate)| AutoLinkCandidate {
+                    .map(|(score, candidate)| AutoLinkCandidate {
                         gb_id: candidate.id,
                         name: candidate.name,
                         author: candidate.author,
                         thumbnail_url: candidate.thumbnail,
                         category_name: candidate.category_name,
+                        score,
                     })
                     .collect(),
             });
@@ -884,6 +981,59 @@ mod tests {
             name_similarity("кошкаа", "кошка")
         );
         assert_eq!(name_similarity("", ""), 0.0);
+    }
+
+    fn link_candidate(name: &str, category_id: Option<u64>) -> GbModSummary {
+        GbModSummary {
+            id: 1,
+            name: name.into(),
+            author: Some("Tester".into()),
+            author_avatar: None,
+            thumbnail: None,
+            category_id,
+            category_name: None,
+            downloads: 0,
+            likes: 0,
+            views: 0,
+            date_added: 0,
+            date_modified: 0,
+            nsfw: false,
+            url: String::new(),
+        }
+    }
+
+    #[test]
+    fn drops_unrelated_character_and_ui_mod_suggestions() {
+        let characters = [(1, link_tokens("Orphie & Magus")), (2, link_tokens("Belle"))];
+        for (folder, remote, category) in [
+            ("OrphiePurpleCottonCandyMod", "Belle Simple No Jacket", Some(2)),
+            ("Icon Sticker (Character Menu)", "1.2 Icon Mod Fixer", None),
+        ] {
+            let folder_tokens = link_tokens(folder);
+            let character = named_character(&folder_tokens, &characters);
+            let mut title = link_tokens(&clean_import_name(folder));
+            title.retain(|token| token != "mod");
+            let score = auto_link_score(
+                &[title], character, None, &link_candidate(remote, category), &characters,
+            );
+            assert!(score < SUGGESTION_THRESHOLD, "{folder} -> {remote}: {score}");
+        }
+    }
+
+    #[test]
+    fn ranks_matching_author_and_character_above_name_only_matches() {
+        let characters = [(1, link_tokens("Orphie & Magus")), (2, link_tokens("Belle"))];
+        let title = [link_tokens("OrphiePurpleCottonCandy")];
+        let character = named_character(&title[0], &characters);
+        assert_eq!(character, Some(1));
+        let candidate = link_candidate("Orphie Purple Cotton Candy", Some(1));
+        let title_only = auto_link_score(&title, None, None, &candidate, &characters);
+        let with_category = auto_link_score(&title, character, None, &candidate, &characters);
+        let with_author = auto_link_score(&title, character, Some("TESTER"), &candidate, &characters);
+        assert!(title_only >= AUTO_LINK_THRESHOLD && with_author > with_category && with_category > title_only);
+        assert!(with_author <= 1.0);
+        let wrong_category = link_candidate(&candidate.name, Some(2));
+        assert!(auto_link_score(&title, character, Some("Tester"), &wrong_category, &characters) < SUGGESTION_THRESHOLD);
     }
 
     #[test]

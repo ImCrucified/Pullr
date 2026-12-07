@@ -10,8 +10,9 @@ import { api } from "../api";
 import { useConflicts, useGameStatus, useMods } from "../hooks";
 import { useGame } from "../store";
 import { Badge, Button, Card, CharacterPicker, CharAvatar, Empty, Input, Modal, PageHeader, Spinner, Switch, Tabs } from "../components/ui";
+import { AutoImage, isRemoteUrl } from "../components/RemoteImage";
 import { cn, errorText, fileUrl, formatBytes, GAME_META, parseGbId, timeAgo } from "../lib/utils";
-import type { AutoLinkReport, GameId, ImportCandidate, InstalledMod } from "../types";
+import type { AutoLinkReport, GameId, GbModSummary, InstalledMod } from "../types";
 import { CHAR_NONE, CHAR_OTHER, OTHER_LABEL, characterToPicker, characterToStore, useAllCharacters, useModCharacters } from "../lib/characters";
 
 type TabKey = "all" | "enabled" | "disabled" | "updates" | "conflicts";
@@ -40,7 +41,9 @@ function IconBtn({
 }
 
 function ModPreview({ mod, game, icon, hiRes, charName }: { mod: InstalledMod; game: GameId; icon?: string | null; hiRes?: boolean; charName?: string | null }) {
-  const img = fileUrl(mod.preview) ?? mod.thumbnailUrl ?? undefined;
+  const local = fileUrl(mod.preview);
+  const img = local ?? mod.thumbnailUrl ?? undefined;
+  const isRemote = isRemoteUrl(img);
   const initials = (mod.name || "?").replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
   return (
     <div className="relative aspect-[16/10] overflow-hidden bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-panel-2))]">
@@ -51,140 +54,23 @@ function ModPreview({ mod, game, icon, hiRes, charName }: { mod: InstalledMod; g
       ) : (
         <div className="absolute inset-0 grid place-items-center font-display text-3xl font-bold text-accent/40">{initials || "?"}</div>
       )}
-      {img && (
+      {img && (isRemote ? (
+        <AutoImage quiet src={img} className="absolute inset-0 bg-transparent" />
+      ) : (
         <img
           src={img}
           alt={mod.name}
           loading="lazy"
+          decoding="async"
           onError={(e) => {
             e.currentTarget.style.display = "none";
           }}
           className="absolute inset-0 size-full object-cover"
         />
-      )}
+      ))}
       {!mod.enabled && <div className="absolute inset-0 bg-bg/55 backdrop-grayscale" />}
       <span className="sr-only">{GAME_META[game].label}</span>
     </div>
-  );
-}
-
-function ImportModal({ game, open, onClose }: { game: GameId; open: boolean; onClose: () => void }) {
-  const qc = useQueryClient();
-  const [scanning, setScanning] = useState(false);
-  const [cands, setCands] = useState<ImportCandidate[]>([]);
-  const [err, setErr] = useState<string | null>(null);
-  const [linking, setLinking] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setScanning(true);
-    setErr(null);
-    setCands([]);
-    api
-      .importScan(game)
-      .then((list) => setCands(list))
-      .catch((e) => setErr(errorText(e)))
-      .finally(() => setScanning(false));
-  }, [open, game]);
-
-  async function link(cand: ImportCandidate, gbId: number) {
-    setLinking(cand.modId);
-    setErr(null);
-    try {
-      await api.linkMod(game, cand.modId, gbId);
-      setCands((l) => l.filter((x) => x.modId !== cand.modId));
-      await qc.invalidateQueries({ queryKey: ["mods", game] });
-    } catch (e) {
-      setErr(errorText(e));
-    } finally {
-      setLinking(null);
-    }
-  }
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Импорт / привязка"
-      footer={<Button variant="ghost" onClick={onClose} disabled={linking !== null}>Закрыть</Button>}
-    >
-      <p className="mb-3 text-sm text-muted">
-        Найденные папки модов без привязки к GameBanana. Привяжите мод, чтобы получать обновления.
-      </p>
-      {err && (
-        <div className="mb-3 rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger">{err}</div>
-      )}
-      {scanning ? (
-        <div className="flex flex-col items-center gap-3 py-10">
-          <Spinner />
-          <div className="text-sm text-muted">Сканирование папки модов…</div>
-        </div>
-      ) : cands.length === 0 ? (
-        <Empty icon={<FolderOpen />} title="Нечего импортировать" hint="Все моды уже привязаны или папка пуста." />
-      ) : (
-        <div className="space-y-3">
-          {cands.map((c) => {
-            const linked = c.linkedGbId;
-            return (
-              <div key={c.modId} className="rounded-xl border border-line bg-panel-2/60 p-3">
-                <div className="flex items-center gap-2">
-                  <FolderOpen className="size-4 shrink-0 text-muted" />
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium" title={c.folder}>{c.folder}</span>
-                  {linked !== null ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={linking === c.modId}
-                      disabled={linking !== null}
-                      onClick={() => void link(c, linked)}
-                    >
-                      Привязать
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={linking !== null}
-                      onClick={() => setCands((l) => l.filter((x) => x.modId !== c.modId))}
-                    >
-                      Пропустить
-                    </Button>
-                  )}
-                </div>
-                {linked === null && c.suggestions.length > 0 && (
-                  <div className="mt-2 space-y-2">
-                    {c.suggestions.slice(0, 5).map((s) => (
-                      <div key={s.id} className="flex items-center gap-2 rounded-lg border border-line bg-bg/60 p-2">
-                        {s.thumbnail ? (
-                          <img src={s.thumbnail} alt="" loading="lazy" className="size-9 shrink-0 rounded object-cover" />
-                        ) : (
-                          <div className="grid size-9 shrink-0 place-items-center rounded bg-panel-2 text-muted">
-                            <FolderOpen className="size-4" />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium">{s.name}</div>
-                          <div className="truncate text-[11px] text-muted">{s.author ?? "Автор неизвестен"}</div>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          loading={linking === c.modId}
-                          disabled={linking !== null}
-                          onClick={() => void link(c, s.id)}
-                        >
-                          Это он
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </Modal>
   );
 }
 
@@ -197,7 +83,7 @@ type AutoRow =
 function ModThumb({ mod }: { mod: InstalledMod }) {
   const img = fileUrl(mod.preview) ?? mod.thumbnailUrl ?? undefined;
   return img ? (
-    <img src={img} alt="" loading="lazy" onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} className="size-12 shrink-0 rounded-lg object-cover bg-panel-2" />
+    <AutoImage src={img} className="size-12 shrink-0 rounded-lg" />
   ) : (
     <div className="grid size-12 shrink-0 place-items-center rounded-lg bg-panel-2 text-muted"><FolderOpen className="size-5" /></div>
   );
@@ -205,9 +91,100 @@ function ModThumb({ mod }: { mod: InstalledMod }) {
 
 function CandThumb({ url, className }: { url: string | null; className?: string }) {
   return url ? (
-    <img src={url} alt="" loading="lazy" className={cn("shrink-0 rounded-lg object-cover bg-panel-2", className)} />
+    <AutoImage src={url} className={cn("shrink-0 rounded-lg", className)} />
   ) : (
     <div className={cn("shrink-0 rounded-lg bg-panel-2", className)} />
+  );
+}
+
+/** Match score as a percentage badge: green >= 85, yellow 60-84, gray below. */
+function ScoreBadge({ score }: { score: number | undefined }) {
+  if (score === undefined || score === null) return null;
+  const pct = Math.round(Math.max(0, Math.min(1, score)) * 100);
+  const tone = pct >= 85 ? "ok" : pct >= 60 ? "warn" : "default";
+  return <Badge tone={tone} className="shrink-0 tabular-nums" >{pct}%</Badge>;
+}
+
+const WEAK_SCORE = 0.6;
+
+function CandRow({ cand, small, busy, disabled, onLink }: { cand: Cand; small?: boolean; busy?: boolean; disabled: boolean; onLink: () => void }) {
+  return (
+    <div className={cn("flex items-center gap-2 rounded-lg border border-line", small ? "bg-bg/40 p-1.5" : "gap-3 bg-bg/60 p-2")}>
+      <CandThumb url={cand.thumbnailUrl} className={small ? "size-8" : "size-12"} />
+      <div className="min-w-0 flex-1">
+        <div className={cn("truncate font-medium", small ? "text-xs" : "text-sm")} title={cand.name}>{cand.name}</div>
+        <div className={cn("truncate text-muted", small ? "text-[11px]" : "text-xs")}>
+          {[cand.author ?? "Автор неизвестен", cand.categoryName].filter(Boolean).join(" · ")}
+        </div>
+      </div>
+      <ScoreBadge score={cand.score} />
+      <Button size={small ? "sm" : "md"} variant={small ? "secondary" : "primary"} loading={busy} disabled={disabled} onClick={onLink}>
+        Привязать
+      </Button>
+    </div>
+  );
+}
+
+function ManualSearch({ game, disabled, linking, onLink }: { game: GameId; disabled: boolean; linking: boolean; onLink: (gbId: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<GbModSummary[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function run() {
+    const text = q.trim();
+    if (!text) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const page = await api.gbListMods(game, 1, "popular", null, text);
+      setRes(page.records.slice(0, 6));
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="mt-1.5 inline-flex items-center gap-1 text-xs text-muted hover:text-text cursor-pointer">
+        <Search className="size-3.5" /> Искать вручную
+      </button>
+    );
+  }
+  return (
+    <div className="mt-2">
+      <div className="flex items-center gap-2">
+        <Input
+          autoFocus
+          icon={<Search />}
+          className="flex-1"
+          placeholder="Искать вручную: название мода…"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") void run(); }}
+        />
+        <Button loading={busy} disabled={!q.trim()} onClick={() => void run()}>Найти</Button>
+      </div>
+      {err && <div className="mt-1.5 text-xs text-danger break-words">{err}</div>}
+      {res && res.length === 0 && <div className="mt-1.5 text-xs text-muted">Ничего не найдено</div>}
+      {res && res.length > 0 && (
+        <div className="mt-1.5 space-y-1.5">
+          {res.map((m) => (
+            <CandRow
+              key={m.id}
+              small
+              cand={{ gbId: m.id, name: m.name, author: m.author ?? null, thumbnailUrl: m.thumbnail ?? null, categoryName: m.categoryName ?? null }}
+              busy={linking}
+              disabled={disabled}
+              onLink={() => onLink(m.id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -256,7 +233,8 @@ function AutoLinkModal({ game, open, onClose, mods }: { game: GameId; open: bool
     for (const s of report.suggestions) {
       const mod = find(s.modId);
       if (!mod || seen.has(mod.id) || s.candidates.length === 0) continue;
-      out.push({ kind: "suggest", mod, cands: s.candidates });
+      const cands = [...s.candidates].sort((a, b) => (b.score ?? 1) - (a.score ?? 1));
+      out.push({ kind: "suggest", mod, cands });
       seen.add(mod.id);
     }
     for (const m of unlinked) if (!seen.has(m.id)) out.push({ kind: "none", mod: m });
@@ -283,8 +261,34 @@ function AutoLinkModal({ game, open, onClose, mods }: { game: GameId; open: bool
     await link(modId, id);
   }
 
+  const toggleExpanded = (id: string) =>
+    setExpanded((e) => { const n = new Set(e); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
   const autoCount = rows.filter((r) => r.kind === "auto").length;
   const pending = rows.filter((r) => r.kind !== "auto" && !done.has(r.mod.id)).length;
+
+  const pasteField = (modId: string) => (
+    <div className="flex items-center gap-2">
+      <Input
+        className="flex-1"
+        placeholder="Вставьте ссылку: https://gamebanana.com/mods/…"
+        value={urls[modId] ?? ""}
+        onChange={(e) => setUrls((u) => ({ ...u, [modId]: e.target.value }))}
+        onKeyDown={(e) => { if (e.key === "Enter") void linkByUrl(modId); }}
+      />
+      <Button loading={linking === modId} disabled={linking !== null || !(urls[modId] ?? "").trim()} onClick={() => void linkByUrl(modId)}>
+        Привязать
+      </Button>
+    </div>
+  );
+
+  const candList = (r: Extract<AutoRow, { kind: "suggest" }>, list: Cand[]) => (
+    <div className="mt-1.5 space-y-1.5">
+      {list.map((c) => (
+        <CandRow key={c.gbId} small cand={c} busy={linking === r.mod.id} disabled={linking !== null} onLink={() => void link(r.mod.id, c.gbId)} />
+      ))}
+    </div>
+  );
 
   return (
     <Modal
@@ -311,6 +315,7 @@ function AutoLinkModal({ game, open, onClose, mods }: { game: GameId; open: bool
             </div>
             {rows.map((r) => {
               const open2 = expanded.has(r.mod.id);
+              const weak = r.kind === "suggest" && (r.cands[0].score ?? 1) < WEAK_SCORE;
               return (
                 <div key={r.mod.id} className="grid grid-cols-1 gap-3 rounded-xl border border-line bg-panel-2/60 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
                   <div className="flex min-w-0 items-center gap-3">
@@ -328,62 +333,44 @@ function AutoLinkModal({ game, open, onClose, mods }: { game: GameId; open: bool
                       </div>
                     ) : done.has(r.mod.id) ? (
                       <Badge tone="ok"><Check className="size-3" /> Привязано</Badge>
-                    ) : r.kind === "suggest" ? (
+                    ) : r.kind === "suggest" && !weak ? (
                       <div>
-                        <div className="flex items-center gap-3 rounded-lg border border-line bg-bg/60 p-2">
-                          <CandThumb url={r.cands[0].thumbnailUrl} className="size-12" />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium" title={r.cands[0].name}>{r.cands[0].name}</div>
-                            <div className="truncate text-xs text-muted">
-                              {r.cands[0].author ?? "Автор неизвестен"}{r.cands[0].categoryName ? ` · ${r.cands[0].categoryName}` : ""}
-                            </div>
-                          </div>
-                          <Button variant="primary" loading={linking === r.mod.id} disabled={linking !== null} onClick={() => void link(r.mod.id, r.cands[0].gbId)}>
-                            Привязать
-                          </Button>
-                        </div>
+                        <CandRow cand={r.cands[0]} busy={linking === r.mod.id} disabled={linking !== null} onLink={() => void link(r.mod.id, r.cands[0].gbId)} />
                         {r.cands.length > 1 && (
                           <>
                             <button
                               type="button"
-                              onClick={() => setExpanded((e) => { const n = new Set(e); if (n.has(r.mod.id)) n.delete(r.mod.id); else n.add(r.mod.id); return n; })}
+                              onClick={() => toggleExpanded(r.mod.id)}
                               className="mt-1.5 inline-flex items-center gap-1 text-xs text-muted hover:text-text cursor-pointer"
                             >
                               <ChevronDown className={cn("size-3.5 transition-transform", open2 && "rotate-180")} />
                               Другие варианты ({r.cands.length - 1})
                             </button>
-                            {open2 && (
-                              <div className="mt-1.5 space-y-1.5">
-                                {r.cands.slice(1).map((c) => (
-                                  <div key={c.gbId} className="flex items-center gap-2 rounded-lg border border-line bg-bg/40 p-1.5">
-                                    <CandThumb url={c.thumbnailUrl} className="size-8" />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="truncate text-xs font-medium" title={c.name}>{c.name}</div>
-                                      <div className="truncate text-[11px] text-muted">{[c.author, c.categoryName].filter(Boolean).join(" · ") || "—"}</div>
-                                    </div>
-                                    <Button size="sm" disabled={linking !== null} onClick={() => void link(r.mod.id, c.gbId)}>Привязать</Button>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
+                            {open2 && candList(r, r.cands.slice(1))}
                           </>
                         )}
+                        <ManualSearch game={game} disabled={linking !== null} linking={linking === r.mod.id} onLink={(id) => void link(r.mod.id, id)} />
+                      </div>
+                    ) : r.kind === "suggest" ? (
+                      <div>
+                        <div className="mb-1.5 text-xs font-medium text-warn">Не найдено точное совпадение</div>
+                        <button
+                          type="button"
+                          onClick={() => toggleExpanded(r.mod.id)}
+                          className="inline-flex items-center gap-1 text-xs text-muted hover:text-text cursor-pointer"
+                        >
+                          <ChevronDown className={cn("size-3.5 transition-transform", open2 && "rotate-180")} />
+                          Возможные варианты ({r.cands.length})
+                        </button>
+                        {open2 && candList(r, r.cands)}
+                        <div className="mt-2">{pasteField(r.mod.id)}</div>
+                        <ManualSearch game={game} disabled={linking !== null} linking={linking === r.mod.id} onLink={(id) => void link(r.mod.id, id)} />
                       </div>
                     ) : (
                       <div>
-                        <div className="mb-1.5 text-xs text-muted">Не найдено — вставьте ссылку на мод:</div>
-                        <div className="flex items-center gap-2">
-                          <Input
-                            className="flex-1"
-                            placeholder="https://gamebanana.com/mods/…"
-                            value={urls[r.mod.id] ?? ""}
-                            onChange={(e) => setUrls((u) => ({ ...u, [r.mod.id]: e.target.value }))}
-                            onKeyDown={(e) => { if (e.key === "Enter") void linkByUrl(r.mod.id); }}
-                          />
-                          <Button loading={linking === r.mod.id} disabled={linking !== null || !(urls[r.mod.id] ?? "").trim()} onClick={() => void linkByUrl(r.mod.id)}>
-                            Привязать
-                          </Button>
-                        </div>
+                        <div className="mb-1.5 text-xs font-medium text-muted">Не найдено</div>
+                        {pasteField(r.mod.id)}
+                        <ManualSearch game={game} disabled={linking !== null} linking={linking === r.mod.id} onLink={(id) => void link(r.mod.id, id)} />
                       </div>
                     )}
                   </div>
@@ -411,7 +398,6 @@ export default function Library() {
   const [detail, setDetail] = useState<InstalledMod | null>(null);
   const [charDraft, setCharDraft] = useState("");
   const [toDelete, setToDelete] = useState<InstalledMod | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
   const [autoLinkOpen, setAutoLinkOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pageBusy, setPageBusy] = useState(false);
@@ -595,9 +581,6 @@ export default function Library() {
             <Button onClick={() => setAutoLinkOpen(true)}>
               <Link2 className="size-4" /> Найти на GameBanana
             </Button>
-            <Button onClick={() => setImportOpen(true)}>
-              Импорт / привязка
-            </Button>
             <Button loading={pageBusy} onClick={() => void checkUpdates()}>
               <RefreshCw className="size-4" /> Проверить обновления
             </Button>
@@ -665,10 +648,10 @@ export default function Library() {
         <Empty
           icon={<FolderOpen />}
           title="Модов пока нет"
-          hint="Установите мод из архива или импортируйте существующие папки."
+          hint="Установите мод из архива или привяжите существующие папки к GameBanana."
           action={
-            <Button variant="primary" onClick={() => setImportOpen(true)}>
-              Импорт / привязка
+            <Button variant="primary" onClick={() => setAutoLinkOpen(true)}>
+              <Link2 className="size-4" /> Найти на GameBanana
             </Button>
           }
         />
@@ -801,7 +784,6 @@ export default function Library() {
         {toDelete && <p className="mt-2 text-sm font-medium break-all">{toDelete.name}</p>}
       </Modal>
 
-      <ImportModal game={game} open={importOpen} onClose={() => setImportOpen(false)} />
       <AutoLinkModal game={game} open={autoLinkOpen} onClose={() => setAutoLinkOpen(false)} mods={mods} />
     </div>
   );

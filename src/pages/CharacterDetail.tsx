@@ -1,5 +1,5 @@
 // Страница персонажа: установленные моды, конфликты, популярное на GameBanana.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeft, ExternalLink, ImageOff } from "lucide-react";
@@ -8,6 +8,7 @@ import { useConflicts, useMods } from "../hooks";
 import { useGame } from "../store";
 import { Badge, Button, Card, CharAvatar, Empty, Spinner, Switch } from "../components/ui";
 import NsfwImage from "../components/NsfwImage";
+import { AutoImage } from "../components/RemoteImage";
 import RebindModal from "../components/RebindModal";
 import { cn, errorText, fileUrl, formatNumber } from "../lib/utils";
 import { OTHER_LABEL, useAllCharacters } from "../lib/characters";
@@ -47,6 +48,23 @@ export default function CharacterDetail() {
     enabled: !!entry?.categoryId,
     staleTime: 300_000,
   });
+
+  // number of columns of the auto-fill grid, so the popular section always ends on a full row
+  const popRef = useRef<HTMLDivElement>(null);
+  const [cols, setCols] = useState(6);
+  const popReady = !!popular.data;
+  useEffect(() => {
+    const el = popRef.current;
+    if (!el) return;
+    const calc = () => {
+      const n = getComputedStyle(el).gridTemplateColumns.split(" ").filter(Boolean).length;
+      if (n > 0) setCols(n);
+    };
+    calc();
+    const ro = new ResizeObserver(calc);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [popReady]);
 
   async function toggle(m: InstalledMod, enabled: boolean) {
     setErr(null);
@@ -111,7 +129,7 @@ export default function CharacterDetail() {
               <Card key={m.id} className="flex flex-col">
                 <div className="relative aspect-[16/10] bg-panel-2">
                   {img ? (
-                    <img src={img} alt="" loading="lazy" className={cn("absolute inset-0 size-full object-cover", !m.enabled && "opacity-60 grayscale")} />
+                    <AutoImage src={img} className="absolute inset-0" imgClassName={cn(!m.enabled && "opacity-60 grayscale")} />
                   ) : (
                     <div className="absolute inset-0 grid place-items-center text-muted"><ImageOff className="size-8" /></div>
                   )}
@@ -175,8 +193,8 @@ export default function CharacterDetail() {
           {popular.isLoading ? (
             <Spinner />
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-4">
-              {popular.data!.records.slice(0, 8).map((m) => (
+            <div ref={popRef} className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
+              {popular.data!.records.slice(0, cols * (cols >= 6 ? 1 : 2)).map((m) => (
                 <Card key={m.id} onClick={() => navigate(`/store/${m.id}`)} className="flex flex-col">
                   <div className="relative aspect-[16/10] bg-panel-2">
                     {m.thumbnail ? (
@@ -188,7 +206,8 @@ export default function CharacterDetail() {
                   <div className="p-3 min-w-0">
                     <div className="truncate text-sm font-semibold" title={m.name}>{m.name}</div>
                     <div className="truncate text-xs text-muted">
-                      {m.author ? `by ${m.author} · ` : ""}{formatNumber(m.downloads)} загрузок
+                      {m.author ? `by ${m.author}` : "Автор неизвестен"}
+                      {m.downloads ? ` · ${formatNumber(m.downloads)} загрузок` : ""}
                     </div>
                   </div>
                 </Card>

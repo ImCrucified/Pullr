@@ -169,6 +169,9 @@ export interface SteamGame {
 
 export interface LaunchInfo {
   steam: SteamGame | null;
+  /** absent on older backends: fall back to `steam != null` */
+  steamFound?: boolean;
+  steamAccount?: string | null;
   steamRunning: boolean;
   launchOptions: string | null;
   xxmiOptionRegistered: boolean;
@@ -189,7 +192,7 @@ export interface AutoLinkReport {
   linked: { modId: string; gbId: number; name: string }[];
   suggestions: {
     modId: string;
-    candidates: { gbId: number; name: string; author: string | null; thumbnailUrl: string | null; categoryName: string | null }[];
+    candidates: { gbId: number; name: string; author: string | null; thumbnailUrl: string | null; categoryName: string | null; score?: number }[];
   }[];
 }
 

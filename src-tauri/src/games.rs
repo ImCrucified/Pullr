@@ -395,12 +395,16 @@ pub async fn launch_game(state: State<'_, AppState>, game: GameId, modded: Optio
 pub fn detect_launch(state: State<'_, AppState>, game: GameId) -> LaunchInfo {
     let settings = state.settings.lock().unwrap().clone();
     let config = launch_config(&settings, game);
-    let steam = detected_steam_game(&config, game);
-    let launch_options = steam_app_id(&config, steam.as_ref()).and_then(steam::launch_options);
+    let steam = detected_steam_game(&config, game)
+        .or_else(|| config.steam_app_id.and_then(|_| steam::detect_game(game)));
+    let (steam_account, launch_options) =
+        steam::account_launch_options(steam_app_id(&config, steam.as_ref()));
     let game_exe = resolve_game_exe(&settings, &config, game, steam.as_ref())
         .map(|path| path.to_string_lossy().into_owned());
     LaunchInfo {
+        steam_found: steam.is_some(),
         steam,
+        steam_account,
         steam_running: steam::is_steam_running(),
         xxmi_option_registered: launch_options.as_deref().is_some_and(has_xxmi_option),
         launch_options,

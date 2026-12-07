@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { EyeOff } from "lucide-react";
 import { api } from "../api";
 import { cn } from "../lib/utils";
+import RemoteImage from "./RemoteImage";
 
 /** Mods the user already revealed this session stay revealed across pages and instances. */
 const revealed = new Set<string>();
@@ -49,12 +50,10 @@ export default function NsfwImage({
   if (!src) return null;
   return (
     <div className={cn("relative overflow-hidden", className)}>
-      <img
+      <RemoteImage
         src={src}
         alt={alt}
-        loading="lazy"
-        draggable={false}
-        className={cn("size-full object-cover transition-[filter,transform] duration-300", blurred && "blur-2xl scale-110", imgClassName)}
+        imgClassName={cn(blurred && "blur-2xl scale-110", imgClassName)}
       />
       {blurred && (
         <div

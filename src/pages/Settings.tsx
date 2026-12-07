@@ -27,6 +27,12 @@ function LaunchCard({
   const [exeDraft, setExeDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+  const [manualId, setManualId] = useState(false);
+  const steamFound = info ? (info.steamFound ?? info.steam != null) : true;
+  const hasManualId = cfg.steamAppId != null;
+  // Steam features are usable when Steam found the game, or an App ID was entered by hand
+  const steamUsable = steamFound || hasManualId;
+  const showAppId = steamFound || manualId || hasManualId;
 
   async function update(patch: Partial<LaunchConfig>) {
     await persist({ ...settings, launch: { ...(settings.launch ?? {}), [game.id]: { ...cfg, ...patch } } });
@@ -98,7 +104,7 @@ function LaunchCard({
           onChange={(v) => void update({ source: v })}
           options={[
             { value: "xxmi", label: "XXMI Launcher" },
-            { value: "steam", label: "Steam" },
+            { value: "steam", label: steamUsable ? "Steam" : "Steam (не найден)", disabled: !steamUsable },
           ]}
         />
       </div>
@@ -111,8 +117,10 @@ function LaunchCard({
         <div className="mt-3 space-y-1 rounded-lg border border-line bg-panel-2/50 p-3 text-xs">
           <div className="flex gap-2">
             <span className="w-40 shrink-0 text-muted">Steam</span>
-            <span className={info.steam ? "text-ok" : "text-muted"}>
-              {info.steam ? `найден, App ID ${info.steam.appId}` : "не найден"}
+            <span className={steamFound ? "text-ok" : "text-muted"}>
+              {steamFound
+                ? `найден${info.steam ? `, App ID ${info.steam.appId}` : ""}`
+                : "Не найдено в Steam"}
             </span>
           </div>
           {info.steam && (
@@ -133,6 +141,12 @@ function LaunchCard({
             <span className="w-40 shrink-0 text-muted">Параметры запуска</span>
             <span className="min-w-0 break-all font-mono">{info.launchOptions || "—"}</span>
           </div>
+          {steamFound && info.steamAccount && (
+            <div className="flex gap-2">
+              <span className="w-40 shrink-0 text-muted">Аккаунт Steam</span>
+              <span className="min-w-0 truncate" title={info.steamAccount}>{info.steamAccount}</span>
+            </div>
+          )}
           <div className="flex gap-2">
             <span className="w-40 shrink-0 text-muted">Параметр XXMI</span>
             <span className={info.xxmiOptionRegistered ? "text-ok" : "text-muted"}>
@@ -143,6 +157,7 @@ function LaunchCard({
       ) : null}
 
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {showAppId ? (
         <label className="block text-xs text-muted">
           Steam App ID
           <Input
@@ -154,6 +169,13 @@ function LaunchCard({
             className="mt-1 w-full"
           />
         </label>
+        ) : (
+          <div className="flex items-center text-xs">
+            <button type="button" onClick={() => setManualId(true)} className="text-accent-2 underline-offset-2 hover:underline cursor-pointer">
+              Указать App ID вручную
+            </button>
+          </div>
+        )}
         <div className="text-xs text-muted">
           Исполняемый файл игры
           <div className="mt-1 flex gap-2">
@@ -170,17 +192,21 @@ function LaunchCard({
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" loading={busy} onClick={() => void setOption(true)}>Прописать параметр XXMI в Steam</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setOption(false)}>Убрать</Button>
-        <Button size="sm" variant="secondary" disabled={!info} onClick={() => void copyOption()}>
-          <Copy className="size-3.5" /> Скопировать параметр
-        </Button>
-      </div>
-      <div className="mt-2 flex items-start gap-2 text-xs text-warn">
-        <Info className="mt-0.5 size-3.5 shrink-0" />
-        <span>Перед изменением параметров полностью закройте Steam — иначе он перезапишет файл настроек.</span>
-      </div>
+      {steamUsable && (
+        <>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button size="sm" loading={busy} onClick={() => void setOption(true)}>Прописать параметр XXMI в Steam</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setOption(false)}>Убрать</Button>
+            <Button size="sm" variant="secondary" disabled={!info} onClick={() => void copyOption()}>
+              <Copy className="size-3.5" /> Скопировать параметр
+            </Button>
+          </div>
+          <div className="mt-2 flex items-start gap-2 text-xs text-warn">
+            <Info className="mt-0.5 size-3.5 shrink-0" />
+            <span>Перед изменением параметров полностью закройте Steam — иначе он перезапишет файл настроек.</span>
+          </div>
+        </>
+      )}
       {msg && <div className={cn("mt-2 text-xs", msg.tone === "ok" ? "text-ok" : "text-danger")}>{msg.text}</div>}
     </div>
   );

@@ -4,6 +4,7 @@ use crate::models::{
     err, CmdResult, GameId, GbCharacter, GbFile, GbModDetail, GbModSummary, GbPage,
 };
 use crate::state::AppState;
+use futures_util::{stream, StreamExt};
 use reqwest::Url;
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
@@ -186,6 +187,13 @@ fn summary(value: &Value, prefer_leaf: bool) -> Option<GbModSummary> {
     })
 }
 
+async fn mod_download_count(state: &AppState, id: u64) -> CmdResult<Option<u64>> {
+    let mut url = endpoint(&format!("Mod/{id}"))?;
+    url.query_pairs_mut().append_pair("_csvProperties", "_nDownloadCount");
+    let value = get_json(state, url, 600).await?;
+    Ok(number(&value["_nDownloadCount"]))
+}
+
 async fn list_mods(
     state: &AppState,
     game: GameId,
@@ -218,10 +226,26 @@ async fn list_mods(
         }
     }
     let value = get_json(state, url, 600).await?;
-    let mods: Vec<_> = records(&value["_aRecords"])
+    // Index applies the requested sort before pagination, but omits download counts.
+    // Fetch just the missing property and preserve the order returned by Index.
+    let entries: Vec<_> = records(&value["_aRecords"])
         .iter()
-        .filter_map(|row| summary(row, false))
+        .filter_map(|row| Some((summary(row, false)?, number(&row["_nDownloadCount"]))))
         .collect();
+    let mods: Vec<_> = stream::iter(entries)
+        .map(|(mut entry, downloads)| async move {
+            if downloads.is_none() {
+                match mod_download_count(state, entry.id).await {
+                    Ok(Some(count)) => entry.downloads = count,
+                    Ok(None) => {}
+                    Err(error) => log::debug!("GameBanana downloads for {}: {error}", entry.id),
+                }
+            }
+            entry
+        })
+        .buffered(6)
+        .collect()
+        .await;
     let metadata = &value["_aMetadata"];
     Ok(GbPage {
         total: number(&metadata["_nRecordCount"]).unwrap_or(mods.len() as u64),
@@ -496,5 +520,19 @@ mod tests {
             assert!(!page.expect("страница модов").records.is_empty());
             assert!(!chars.expect("категории персонажей").is_empty());
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "требуется доступ к GameBanana"]
+    async fn character_downloads_are_populated_in_api_sort_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::new(temp.path().to_owned()).unwrap();
+        let belle_category = 30334;
+        let page = list_mods(&state, GameId::Zzz, 1, "popular", Some(belle_category), None)
+            .await
+            .unwrap();
+        assert!(page.records.len() >= 2);
+        assert!(page.records.iter().all(|entry| entry.downloads > 0));
+        assert!(page.records.windows(2).all(|pair| pair[0].downloads >= pair[1].downloads));
     }
 }
