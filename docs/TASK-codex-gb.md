@@ -2,7 +2,7 @@
 
 Files you own: `src-tauri/src/gamebanana.rs`, `src-tauri/src/install.rs`. Keep all existing pub signatures.
 You have network access — inspect real API responses with curl before writing parsers
-(send header `User-Agent: GachaMods/0.1`). Parse with `serde_json::Value` defensively: GameBanana fields are
+(send header `User-Agent: Pullr/0.1`). Parse with `serde_json::Value` defensively: GameBanana fields are
 often missing / null / differently typed (e.g. `_aPreviewMedia` may be `[]` or object).
 
 ## gamebanana.rs  (base `https://gamebanana.com/apiv11`)

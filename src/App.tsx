@@ -6,14 +6,17 @@ import Store from "./pages/Store";
 import ModDetail from "./pages/ModDetail";
 import Library from "./pages/Library";
 import Characters from "./pages/Characters";
+import CharacterDetail from "./pages/CharacterDetail";
 import Conflicts from "./pages/Conflicts";
 import Downloads from "./pages/Downloads";
 import Profiles from "./pages/Profiles";
 import Settings from "./pages/Settings";
 import { useApp } from "./store";
+import { useGameTheme } from "./lib/theme";
 
 export default function App() {
   const game = useApp((s) => s.game);
+  useGameTheme(game);
   return (
     <Routes>
       <Route path="/" element={<GameSelect />} />
@@ -23,6 +26,8 @@ export default function App() {
         <Route path="/store/:gbId" element={<ModDetail />} />
         <Route path="/library" element={<Library />} />
         <Route path="/characters" element={<Characters />} />
+        <Route path="/characters/:key" element={<CharacterDetail />} />
+        <Route path="/catalog" element={<Navigate to="/store" replace />} />
         <Route path="/conflicts" element={<Conflicts />} />
         <Route path="/downloads" element={<Downloads />} />
         <Route path="/profiles" element={<Profiles />} />

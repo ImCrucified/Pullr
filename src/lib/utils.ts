@@ -38,12 +38,20 @@ export function timeAgo(ts: number | null | undefined): string {
 }
 
 export const GAME_META: Record<GameId, { accent: string; gradient: string; label: string }> = {
-  zzz: { accent: "#f5d90a", gradient: "from-yellow-500/30 to-orange-600/20", label: "Zenless Zone Zero" },
-  hsr: { accent: "#8b7cf6", gradient: "from-violet-500/30 to-indigo-700/20", label: "Honkai: Star Rail" },
-  genshin: { accent: "#38bdf8", gradient: "from-sky-400/30 to-emerald-500/20", label: "Genshin Impact" },
-  endfield: { accent: "#e5e7eb", gradient: "from-zinc-300/25 to-amber-400/15", label: "Arknights: Endfield" },
+  zzz: { accent: "#f2d21b", gradient: "from-yellow-400/20 to-transparent", label: "Zenless Zone Zero" },
+  hsr: { accent: "#9b8cff", gradient: "from-violet-400/20 to-transparent", label: "Honkai: Star Rail" },
+  genshin: { accent: "#4cc7e6", gradient: "from-sky-400/20 to-transparent", label: "Genshin Impact" },
+  endfield: { accent: "#c8ec4e", gradient: "from-lime-300/18 to-transparent", label: "Arknights: Endfield" },
 };
 
 export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}
+
+/** GameBanana link ("https://gamebanana.com/mods/123456") or bare id -> numeric id. */
+export function parseGbId(input: string): number | null {
+  const t = input.trim();
+  const m = t.match(/gamebanana\.com\/[a-z-]+\/(\d+)/i) ?? t.match(/^(\d{3,})$/);
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
 }

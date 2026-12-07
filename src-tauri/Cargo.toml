@@ -1,12 +1,12 @@
 [package]
-name = "gachamods"
+name = "pullr"
 version = "0.1.0"
 description = "Mod manager for gacha games (XXMI + GameBanana)"
-authors = ["gachamods"]
+authors = ["pullr"]
 edition = "2021"
 
 [lib]
-name = "gachamods_lib"
+name = "pullr_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -33,12 +33,10 @@ notify = "6"
 regex = "1"
 once_cell = "1"
 anyhow = "1"
-thiserror = "1"
 uuid = { version = "1", features = ["v4"] }
 sha1 = "0.10"
 hex = "0.4"
 dirs = "5"
-winreg = "0.52"
 trash = "5"
 chrono = { version = "0.4", features = ["serde"] }
 tempfile = "3"

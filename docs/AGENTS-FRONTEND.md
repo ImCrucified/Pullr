@@ -1,4 +1,4 @@
-# GachaMods frontend — rules for page agents  (also read docs/AGENTS-COMMON.md)
+# Pullr frontend — rules for page agents  (also read docs/AGENTS-COMMON.md)
 
 Stack: React 19 + TypeScript (strict, noUnusedLocals) + Tailwind v4 + react-router 7 (HashRouter) +
 TanStack Query 5 + zustand + lucide-react. UI language: Russian. Dark theme only.

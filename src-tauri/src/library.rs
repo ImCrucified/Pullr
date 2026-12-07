@@ -4,7 +4,9 @@
 //!   strip_disabled, is_disabled_name, read_meta, write_meta, scan_mods, count_mods,
 //!   find_mod_path, set_enabled_on_disk, emit_mods_changed, start_watcher
 
-use crate::models::{err, CmdResult, GameId, ImportCandidate, InstalledMod, ModMeta};
+use crate::models::{
+    err, CmdResult, GameId, GbCharacter, GbModSummary, ImportCandidate, InstalledMod, ModMeta,
+};
 use crate::state::AppState;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, State};
@@ -89,14 +91,17 @@ pub fn emit_mods_changed(app: &AppHandle, game: GameId) {
 // TODO(codex-library): implement everything below.
 // ---------------------------------------------------------------------------
 
-use crate::{gamebanana, games, install, profiles};
+use crate::{db, gamebanana, games, install, profiles};
 use notify::{EventKind, RecursiveMode, Watcher};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{
+    mpsc::{self, RecvTimeoutError},
+    Mutex,
+};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 use walkdir::WalkDir;
@@ -104,6 +109,7 @@ use walkdir::WalkDir;
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExternalMeta {
+    name: Option<String>,
     character: Option<String>,
     url: Option<String>,
     image_path: Option<PathBuf>,
@@ -234,7 +240,7 @@ fn scan_mod(mod_path: &Path) -> Option<InstalledMod> {
         enabled: !is_disabled_name(&folder),
         folder,
         path: mod_path.to_string_lossy().into_owned(),
-        character: meta.character.or(external.character),
+        character: normalize_character(meta.character.or(external.character)),
         gb_id: meta
             .gb_id
             .or_else(|| external.url.as_deref().and_then(gamebanana_id)),
@@ -271,7 +277,12 @@ pub fn scan_mods(mods_dir: &Path) -> Vec<InstalledMod> {
 }
 
 /// Watch all known Mods folders and emit `mods-changed` (debounced).
+/// Bumped on every `start_watcher` call; older watcher threads notice and exit.
+static WATCH_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn start_watcher(app: AppHandle) {
+    use std::sync::atomic::Ordering;
+    let generation = WATCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
         let mut dirs: HashMap<PathBuf, Vec<GameId>> = HashMap::new();
@@ -308,6 +319,9 @@ pub fn start_watcher(app: AppHandle) {
         let debounce = Duration::from_millis(700);
         let mut pending = HashMap::<GameId, Instant>::new();
         while !dirs.is_empty() {
+            if WATCH_GENERATION.load(Ordering::SeqCst) != generation {
+                return; // superseded by a newer watcher (folders changed)
+            }
             let now = Instant::now();
             pending.retain(|&game, deadline| {
                 if *deadline > now {
@@ -319,7 +333,7 @@ pub fn start_watcher(app: AppHandle) {
 
             let event = match pending.values().min() {
                 Some(deadline) => receiver.recv_timeout(deadline.saturating_duration_since(now)),
-                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                None => receiver.recv_timeout(Duration::from_secs(1)),
             };
             match event {
                 Ok(Ok(event)) if !matches!(event.kind, EventKind::Access(_)) => {
@@ -342,7 +356,9 @@ pub fn start_watcher(app: AppHandle) {
 
 #[tauri::command]
 pub fn list_mods(state: State<'_, AppState>, game: GameId) -> CmdResult<Vec<InstalledMod>> {
-    let mods_dir = games::require_mods_dir(&state, game)?;
+    let Some(mods_dir) = games::mods_dir(&state, game) else {
+        return Ok(Vec::new());
+    };
     let mut mods = scan_mods(&mods_dir);
     let db = state.db();
     let mut query = db
@@ -411,8 +427,27 @@ pub fn set_mod_character(
     let mods_dir = games::require_mods_dir(&state, game)?;
     let path = require_mod_path(&mods_dir, &mod_id)?;
     let mut meta = read_meta(&path);
-    meta.character = character;
+    meta.character = normalize_character(character);
     write_updated_meta(&path, &meta)
+}
+
+/// Marker stored for mods that belong to no character group ("Другое / UI").
+pub const OTHER_CHARACTER: &str = "Другое / UI";
+
+/// Legacy UI sentinels are never real character names: `__none` clears the character,
+/// `__other` becomes the readable "other" marker. Blank values are cleared too.
+pub fn normalize_character(character: Option<String>) -> Option<String> {
+    let value = character?;
+    match value.trim() {
+        "" | "__none" => None,
+        "__other" => Some(OTHER_CHARACTER.to_string()),
+        trimmed => Some(trimmed.to_string()),
+    }
+}
+
+/// True for values that must not be treated as a real character name.
+pub fn is_sentinel_character(name: &str) -> bool {
+    matches!(name.trim(), "__none" | "__other") || name.trim() == OTHER_CHARACTER
 }
 
 #[tauri::command]
@@ -442,10 +477,11 @@ fn clean_import_name(name: &str) -> String {
     static CREDIT: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"(?i)\s+by\s+.+$").expect("valid credit regex"));
     static VERSION: Lazy<Regex> = Lazy::new(|| {
-        Regex::new(r"(?i)(?:^|[\s-])v?\d+(?:\.\d+)+(?:[a-z])?\s*$").expect("valid version regex")
+        Regex::new(r"(?i)(?:^|[\s-])(?:v\s*\d+(?:[.\s]\d+)*|\d+(?:\.\d+)+)[a-z]?\s*$")
+            .expect("valid version regex")
     });
 
-    let name = name.replace('_', " ");
+    let name = strip_disabled(name).replace('_', " ");
     let name = BRACKETS.replace_all(&name, " ");
     let name = CREDIT.replace(&name, "");
     let name = VERSION.replace(&name, "");
@@ -460,7 +496,9 @@ pub async fn import_scan(
     state: State<'_, AppState>,
     game: GameId,
 ) -> CmdResult<Vec<ImportCandidate>> {
-    let mods_dir = games::require_mods_dir(&state, game)?;
+    let Some(mods_dir) = games::mods_dir(&state, game) else {
+        return Ok(Vec::new());
+    };
     let mut candidates = Vec::new();
     let mut searched = false;
     for path in mod_paths(&mods_dir).map_err(err)? {
@@ -512,41 +550,244 @@ pub async fn link_mod(
     let mods_dir = games::require_mods_dir(&state, game)?;
     require_mod_path(&mods_dir, &mod_id)?;
     let summary = gamebanana::fetch_detail(&state, gb_id).await?.summary;
-    let category = match (summary.category_id, summary.category_name) {
-        (Some(category_id), Some(category_name)) => Some((category_id, category_name)),
-        _ => None,
-    };
-    let mut detected_character = None;
-    if let Some((category_id, category_name)) = category {
-        let path = require_mod_path(&mods_dir, &mod_id)?;
-        if read_meta(&path).character.is_none()
-            && read_external_meta(&path, "mod.json").character.is_none()
-        {
-            match gamebanana::characters(&state, game).await {
-                Ok(characters) if characters.iter().any(|c| c.category_id == category_id) => {
-                    detected_character = Some(category_name);
-                }
-                Ok(_) => {}
-                Err(error) => log::warn!("Не удалось проверить категорию GameBanana: {error}"),
+    let path = require_mod_path(&mods_dir, &mod_id)?;
+    let characters = if summary.category_id.is_some()
+        && normalize_character(read_meta(&path).character).is_none()
+        && normalize_character(read_external_meta(&path, "mod.json").character).is_none()
+    {
+        match gamebanana::characters(&state, game).await {
+            Ok(characters) => characters,
+            Err(error) => {
+                log::warn!("Не удалось проверить категорию GameBanana: {error}");
+                Vec::new()
             }
         }
-    }
+    } else {
+        Vec::new()
+    };
 
     let path = require_mod_path(&mods_dir, &mod_id)?;
-    let mut meta = read_meta(&path);
-    if meta.gb_id != Some(gb_id) {
+    write_gamebanana_link(&path, &summary, &characters, false).map(|_| ())
+}
+
+fn write_gamebanana_link(
+    path: &Path,
+    summary: &GbModSummary,
+    characters: &[GbCharacter],
+    only_unlinked: bool,
+) -> CmdResult<bool> {
+    static LINK_WRITE: Mutex<()> = Mutex::new(());
+    let _guard = LINK_WRITE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut meta = read_meta(path);
+    let external = read_external_meta(path, "mod.json");
+    if only_unlinked
+        && (meta.gb_id.is_some() || external.url.as_deref().and_then(gamebanana_id).is_some())
+    {
+        return Ok(false);
+    }
+    let character = characters
+        .iter()
+        .find(|character| Some(character.category_id) == summary.category_id);
+    if meta.gb_id != Some(summary.id) {
         meta.gb_file_id = None;
     }
-    meta.gb_id = Some(gb_id);
-    meta.name = meta.name.or(Some(summary.name));
-    meta.author = summary.author;
-    meta.thumbnail_url = summary.thumbnail;
+    meta.gb_id = Some(summary.id);
+    meta.name.get_or_insert_with(|| summary.name.clone());
+    meta.author.clone_from(&summary.author);
+    meta.thumbnail_url.clone_from(&summary.thumbnail);
     meta.gb_date_modified = Some(summary.date_modified);
-    meta.character = meta
-        .character
-        .or_else(|| read_external_meta(&path, "mod.json").character)
-        .or(detected_character);
-    write_updated_meta(&path, &meta)
+    meta.character = normalize_character(meta.character)
+        .or(normalize_character(external.character))
+        .or_else(|| character.map(|character| character.name.clone()));
+    write_updated_meta(path, &meta)?;
+    Ok(true)
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoLinkReport {
+    linked: Vec<AutoLinkedMod>,
+    suggestions: Vec<AutoLinkSuggestion>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoLinkedMod {
+    mod_id: String,
+    gb_id: u64,
+    name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoLinkSuggestion {
+    mod_id: String,
+    candidates: Vec<AutoLinkCandidate>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoLinkCandidate {
+    gb_id: u64,
+    name: String,
+    author: Option<String>,
+    thumbnail_url: Option<String>,
+    category_name: Option<String>,
+}
+
+fn normalize_link_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn name_similarity(left: &str, right: &str) -> f64 {
+    let right: Vec<_> = right.chars().collect();
+    let mut distances: Vec<_> = (0..=right.len()).collect();
+    let mut left_len = 0;
+    for (i, left_char) in left.chars().enumerate() {
+        left_len = i + 1;
+        let mut diagonal = distances[0];
+        distances[0] = left_len;
+        for (j, &right_char) in right.iter().enumerate() {
+            let above = distances[j + 1];
+            distances[j + 1] = (diagonal + usize::from(left_char != right_char))
+                .min(above + 1)
+                .min(distances[j] + 1);
+            diagonal = above;
+        }
+    }
+    let longest = left_len.max(right.len());
+    if longest == 0 {
+        return 0.0;
+    }
+    (longest - distances[right.len()]) as f64 / longest as f64
+}
+
+#[tauri::command]
+pub async fn auto_link(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game: GameId,
+    force: bool,
+) -> Result<AutoLinkReport, String> {
+    const CHECK_INTERVAL: i64 = 24 * 60 * 60;
+    static AUTO_LINK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    let _guard = AUTO_LINK.lock().await;
+    let Some(mods_dir) = games::mods_dir(&state, game) else {
+        return Ok(AutoLinkReport::default());
+    };
+    let now = chrono::Utc::now().timestamp();
+    let scan_dir = mods_dir.clone();
+    let installed = tokio::task::spawn_blocking(move || scan_mods(&scan_dir))
+        .await
+        .map_err(err)?;
+    let mut mods: Vec<_> = installed
+        .into_iter()
+        .filter(|m| m.gb_id.is_none())
+        .map(|m| {
+            let key = format!("autolink:{}:{}", game.as_str(), m.id);
+            let checked = db::kv_get(&state.db(), &key).and_then(|value| value.parse::<i64>().ok());
+            (m, key, checked)
+        })
+        .filter(|(_, _, checked)| {
+            force || checked.is_none_or(|checked| now.saturating_sub(checked) >= CHECK_INTERVAL)
+        })
+        .collect();
+    // Forced batches also start with folders that have gone longest without a check.
+    mods.sort_by_key(|(_, _, checked)| *checked);
+    let mut report = AutoLinkReport::default();
+    if mods.is_empty() {
+        return Ok(report);
+    }
+    let characters = gamebanana::characters(&state, game).await?;
+    let mut searched = false;
+    for (m, key, _) in mods.into_iter().take(25) {
+        let path = Path::new(&m.path);
+        let folder_name = clean_import_name(&m.folder);
+        let external_name = read_external_meta(path, "mod.json").name;
+        let external_name = external_name.as_deref().map(str::trim);
+        let folder_query = Some(folder_name.as_str())
+            .filter(|folder| external_name.is_none_or(|name| !name.eq_ignore_ascii_case(folder)));
+        let mut names = Vec::new();
+        let mut matches = HashMap::new();
+        for query in [external_name, folder_query].into_iter().flatten() {
+            let normalized = normalize_link_name(query);
+            if normalized.is_empty() {
+                continue;
+            }
+            names.push(normalized);
+            if searched {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+            for candidate in gamebanana::search(&state, game, query).await? {
+                matches.entry(candidate.id).or_insert(candidate);
+            }
+            searched = true;
+        }
+        let mut matches: Vec<_> = matches
+            .into_values()
+            .map(|candidate| {
+                let name = normalize_link_name(&candidate.name);
+                let similarity = names
+                    .iter()
+                    .map(|query| name_similarity(query, &name))
+                    .fold(0.0_f64, f64::max);
+                (similarity, candidate)
+            })
+            .collect();
+        matches.sort_by(|(left, a), (right, b)| {
+            right.total_cmp(left).then_with(|| a.id.cmp(&b.id))
+        });
+        let mut exact = matches.iter().filter(|(score, _)| *score == 1.0);
+        let confident = if let Some((_, candidate)) = exact.next() {
+            exact.next().is_none().then_some(candidate)
+        } else {
+            let mut similar = matches.iter().filter(|(score, candidate)| {
+                *score >= 0.8
+                    && characters
+                        .iter()
+                        .any(|character| Some(character.category_id) == candidate.category_id)
+            });
+            similar
+                .next()
+                .filter(|_| similar.next().is_none())
+                .map(|(_, candidate)| candidate)
+        };
+        if let Some(candidate) = confident {
+            let summary = gamebanana::fetch_detail(&state, candidate.id).await?.summary;
+            if let Some(path) = find_mod_path(&mods_dir, &m.id) {
+                if write_gamebanana_link(&path, &summary, &characters, true)? {
+                    report.linked.push(AutoLinkedMod {
+                        mod_id: m.id,
+                        gb_id: summary.id,
+                        name: summary.name,
+                    });
+                    emit_mods_changed(&app, game);
+                }
+            }
+        } else if !matches.is_empty() {
+            report.suggestions.push(AutoLinkSuggestion {
+                mod_id: m.id,
+                candidates: matches
+                    .into_iter()
+                    .take(3)
+                    .map(|(_, candidate)| AutoLinkCandidate {
+                        gb_id: candidate.id,
+                        name: candidate.name,
+                        author: candidate.author,
+                        thumbnail_url: candidate.thumbnail,
+                        category_name: candidate.category_name,
+                    })
+                    .collect(),
+            });
+        }
+        let checked = chrono::Utc::now().timestamp().to_string();
+        db::kv_set(&state.db(), &key, &checked).map_err(err)?;
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -624,6 +865,25 @@ mod tests {
             "Кошка и лиса"
         );
         assert_eq!(clean_import_name("猫_1.0"), "猫");
+        assert_eq!(
+            clean_import_name("disabled_Anby_Skin (Alt) 【4K】 - v2"),
+            "Anby Skin"
+        );
+        assert_eq!(clean_import_name("Soldier_11_v1_2"), "Soldier 11");
+        assert_eq!(clean_import_name("DISABLED_Soldier_11"), "Soldier 11");
+    }
+
+    #[test]
+    fn compares_normalized_names_by_edit_distance() {
+        assert_eq!(normalize_link_name("Кошка_и-ЛИСА"), "кошкаилиса");
+        assert_eq!(name_similarity("anbyblue", "anbyblue"), 1.0);
+        assert!(name_similarity("anbyblue", "anbybluu") >= 0.8);
+        assert!(name_similarity("anbyblue", "anbyred") < 0.8);
+        assert_eq!(
+            name_similarity("кошка", "кошкаа"),
+            name_similarity("кошкаа", "кошка")
+        );
+        assert_eq!(name_similarity("", ""), 0.0);
     }
 
     #[test]
@@ -690,5 +950,19 @@ mod tests {
                 .unwrap();
             assert_eq!(enabled, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod character_sentinel_tests {
+    use super::*;
+
+    #[test]
+    fn sentinels_never_become_character_names() {
+        assert_eq!(normalize_character(Some("__none".into())), None);
+        assert_eq!(normalize_character(Some("  ".into())), None);
+        assert_eq!(normalize_character(Some("__other".into())).as_deref(), Some(OTHER_CHARACTER));
+        assert_eq!(normalize_character(Some(" Ellen ".into())).as_deref(), Some("Ellen"));
+        assert!(is_sentinel_character("__other") && is_sentinel_character(OTHER_CHARACTER));
     }
 }

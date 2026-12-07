@@ -1,7 +1,9 @@
 // Shared UI primitives. Pages should compose these instead of inventing new styles.
-import { Loader2 } from "lucide-react";
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+import { Check, ChevronDown, Loader2, Search, Users } from "lucide-react";
+import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 import { cn } from "../lib/utils";
+import { normAny, searchKeys } from "../lib/charMerge";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -15,7 +17,7 @@ export function Button({
       className={cn(
         "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer",
         size === "sm" ? "h-8 px-3 text-xs" : "h-9 px-4 text-sm",
-        variant === "primary" && "bg-accent text-white hover:bg-accent-2",
+        variant === "primary" && "chamfer rounded-none bg-accent text-on-accent font-semibold hover:bg-accent-2",
         variant === "secondary" && "bg-panel-2 border border-line text-text hover:bg-line",
         variant === "ghost" && "text-muted hover:text-text hover:bg-panel-2",
         variant === "danger" && "bg-danger/15 text-danger border border-danger/30 hover:bg-danger/25",
@@ -56,7 +58,7 @@ export function Switch({ checked, onChange, disabled }: { checked: boolean; onCh
         checked ? "bg-accent" : "bg-line",
       )}
     >
-      <span className={cn("absolute top-0.5 size-4 rounded-full bg-white transition-all", checked ? "left-[18px]" : "left-0.5")} />
+      <span className={cn("absolute top-0.5 size-4 rounded-full transition-all", checked ? "left-[18px] bg-on-accent" : "left-0.5 bg-white")} />
     </button>
   );
 }
@@ -67,7 +69,7 @@ export function Badge({ children, tone = "default", className, overlay }: { chil
       className={cn(
         "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium",
         tone === "default" && "bg-panel-2 text-muted border border-line",
-        tone === "accent" && "bg-accent/20 text-accent-2",
+        tone === "accent" && "bg-accent/15 text-accent-2",
         tone === "ok" && "bg-ok/15 text-ok",
         tone === "warn" && "bg-warn/15 text-warn",
         tone === "danger" && "bg-danger/15 text-danger",
@@ -113,7 +115,7 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
   return (
     <div className="flex items-end justify-between gap-4 mb-5">
       <div>
-        <h1 className="text-2xl font-bold">{title}</h1>
+        <h1 className="font-display text-[26px] font-semibold leading-tight">{title}</h1>
         {subtitle && <p className="text-sm text-muted mt-0.5">{subtitle}</p>}
       </div>
       {actions && <div className="flex items-center gap-2">{actions}</div>}
@@ -130,7 +132,7 @@ export function Tabs<T extends string>({ value, onChange, items }: { value: T; o
           onClick={() => onChange(it.value)}
           className={cn(
             "px-3 h-7 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer",
-            value === it.value ? "bg-panel-2 text-text" : "text-muted hover:text-text",
+            value === it.value ? "bg-panel-2 text-text shadow-[inset_0_-2px_0_var(--color-accent)]" : "text-muted hover:text-text",
           )}
         >
           {it.label}
@@ -159,15 +161,200 @@ export function Select<T extends string | number>({ value, onChange, options, cl
 }
 
 /** Centered modal dialog. */
-export function Modal({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
+export function Modal({ open, onClose, title, children, footer, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm" onClick={onClose}>
-      <div className="w-full max-w-lg rounded-2xl bg-panel border border-line shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <div className="px-5 py-4 border-b border-line font-semibold">{title}</div>
-        <div className="p-5 max-h-[60vh] overflow-auto">{children}</div>
+      <div className={cn("w-full rounded-2xl bg-panel border border-line shadow-2xl", wide ? "max-w-3xl" : "max-w-lg")} onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-line font-display text-[15px] font-semibold">{title}</div>
+        <div className={cn("p-5 overflow-auto", wide ? "max-h-[70vh]" : "max-h-[60vh]")}>{children}</div>
         {footer && <div className="px-5 py-3 border-t border-line flex justify-end gap-2">{footer}</div>}
       </div>
+    </div>
+  );
+}
+
+/** Character portrait. hiRes -> full-size cover; GB icon (small) -> natural size on a tinted tile, never upscaled. */
+export function CharAvatar({ name, src, hiRes, size, className }: { name: string; src?: string | null; hiRes: boolean; size: number; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  const radius = size >= 48 ? "rounded-xl" : "rounded-md";
+  const box = { width: size, height: size };
+  if (!src || failed) {
+    return (
+      <div
+        style={box}
+        className={cn("grid shrink-0 place-items-center bg-[color-mix(in_oklab,var(--color-accent)_14%,var(--color-panel-2))] font-display font-bold text-accent/70", radius, className)}
+      >
+        <span style={{ fontSize: Math.max(10, size * 0.4) }}>{(name || "?").trim().charAt(0).toUpperCase()}</span>
+      </div>
+    );
+  }
+  if (hiRes) {
+    return (
+      <img src={src} alt="" loading="lazy" style={box} onError={() => setFailed(true)}
+        className={cn("shrink-0 object-cover object-top bg-panel-2", radius, className)} />
+    );
+  }
+  return (
+    <div
+      style={box}
+      className={cn("grid shrink-0 place-items-center overflow-hidden bg-[color-mix(in_oklab,var(--color-accent)_14%,var(--color-panel-2))]", radius, className)}
+    >
+      <img src={src} alt="" loading="lazy" onError={() => setFailed(true)}
+        style={{ maxWidth: Math.min(64, size), maxHeight: Math.min(64, size) }}
+        className={cn("object-contain", radius)} />
+    </div>
+  );
+}
+
+export interface PickerChar { key: string | number; name: string; iconUrl: string | null; hiRes: boolean; count?: number }
+
+/** Searchable character dropdown. value = key of the selected character, or null for "all". */
+export function CharacterPicker<K extends string | number>({
+  value, onChange, options, allLabel = "Все персонажи", extra, className, onCustom, fallbackLabel, placeholder,
+}: {
+  value: K | null;
+  onChange: (v: K | null) => void;
+  options: (PickerChar & { key: K })[];
+  /** label of the "everything" row (value null); null hides the row */
+  allLabel?: string | null;
+  /** extra rows after the list (e.g. "Без персонажа") */
+  extra?: { key: K; name: string }[];
+  className?: string;
+  /** when set, typing a name that is not in the list offers a «Использовать "<text>"» row */
+  onCustom?: (text: string) => void;
+  /** label for a value that is in neither options nor extra (e.g. a typed custom name) */
+  fallbackLabel?: string;
+  /** button text when value is null and there is no "all" row */
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [hi, setHi] = useState(0);
+  const [pos, setPos] = useState<{ left: number; width: number; top?: number; bottom?: number } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // The popup is portalled (position: fixed) so scrollable modal bodies never clip it.
+  useLayoutEffect(() => {
+    if (!open || !root.current) return;
+    const place = () => {
+      const r = root.current!.getBoundingClientRect();
+      const width = Math.max(r.width, 288);
+      const left = Math.min(r.left, window.innerWidth - width - 8);
+      const below = window.innerHeight - r.bottom;
+      if (below < 340 && r.top > below) setPos({ left, width, bottom: window.innerHeight - r.top + 4 });
+      else setPos({ left, width, top: r.bottom + 4 });
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const h = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!root.current?.contains(t) && !pop.current?.contains(t)) setOpen(false);
+    };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [open]);
+
+  const CUSTOM = "__custom__";
+  const rows = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    const keys = searchKeys(q);
+    const hit = (name: string) => !t || name.toLowerCase().includes(t) || keys.some((k) => normAny(name).includes(k));
+    const filtered = options.filter((o) => hit(o.name));
+    const ex = (extra ?? []).filter((e) => hit(e.name));
+    const custom =
+      onCustom && t && !options.some((o) => o.name.toLowerCase() === t)
+        ? [{ key: CUSTOM as unknown as K | null, name: `Использовать «${q.trim()}»`, iconUrl: null, hiRes: false, count: undefined as number | undefined, all: false, custom: true }]
+        : [];
+    return [
+      ...(allLabel && (!t || allLabel.toLowerCase().includes(t)) ? [{ key: null as K | null, name: allLabel, iconUrl: null, hiRes: false, count: undefined as number | undefined, all: true, custom: false }] : []),
+      ...ex.map((e) => ({ key: e.key as K | null, name: e.name, iconUrl: null, hiRes: false, count: undefined as number | undefined, all: true, custom: false })),
+      ...filtered.map((o) => ({ ...o, key: o.key as K | null, all: false, custom: false })),
+      ...custom,
+    ];
+  }, [options, extra, q, allLabel, onCustom]);
+
+  useEffect(() => setHi(0), [q, open]);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-i="${hi}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [hi]);
+
+  const cur = value === null ? null : options.find((o) => o.key === value) ?? null;
+  const curExtra = value === null ? null : (extra ?? []).find((e) => e.key === value) ?? null;
+  const label = cur?.name ?? curExtra?.name ?? (value !== null ? fallbackLabel ?? String(value) : allLabel ?? placeholder ?? "Выберите…");
+  const pickRow = (r: (typeof rows)[number]) => {
+    if (r.custom) onCustom?.(q.trim());
+    else onChange(r.key);
+    setOpen(false);
+    setQ("");
+  };
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setHi((i) => Math.min(rows.length - 1, i + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setHi((i) => Math.max(0, i - 1)); }
+    else if (e.key === "Enter") { e.preventDefault(); if (rows[hi]) pickRow(rows[hi]); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpen(false); }
+  };
+
+  return (
+    <div ref={root} className={cn("relative", className)}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex h-9 w-full min-w-44 items-center gap-2 rounded-lg bg-panel border border-line px-2.5 text-sm text-text hover:border-accent/60 focus:border-accent outline-none cursor-pointer"
+      >
+        {cur ? <CharAvatar name={cur.name} src={cur.iconUrl} hiRes={cur.hiRes} size={24} /> : <Users className="size-4 text-muted" />}
+        <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+        <ChevronDown className="size-4 text-muted" />
+      </button>
+      {open && pos && createPortal(
+        <div
+          ref={pop}
+          style={{ position: "fixed", left: pos.left, width: pos.width, top: pos.top, bottom: pos.bottom }}
+          className="z-[70] max-w-[92vw] overflow-hidden rounded-xl border border-line bg-panel shadow-2xl"
+          onKeyDown={onKey}
+        >
+          <div className="relative border-b border-line p-2">
+            <Search className="absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted" />
+            <input
+              autoFocus
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Поиск персонажа…"
+              className="h-8 w-full rounded-md bg-panel-2 border border-line pl-8 pr-2 text-sm outline-none focus:border-accent placeholder:text-muted"
+            />
+          </div>
+          <div ref={listRef} className="max-h-72 overflow-auto p-1">
+            {rows.length === 0 && <div className="px-3 py-4 text-center text-xs text-muted">Ничего не найдено</div>}
+            {rows.map((r, i) => (
+              <button
+                key={String(r.key)}
+                type="button"
+                data-i={i}
+                onMouseEnter={() => setHi(i)}
+                onClick={() => pickRow(r)}
+                className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm cursor-pointer", i === hi && "bg-panel-2", r.custom && "text-accent-2")}
+              >
+                {r.all || r.custom
+                  ? <span className="grid size-6 place-items-center text-muted"><Users className="size-4" /></span>
+                  : <CharAvatar name={r.name} src={r.iconUrl} hiRes={r.hiRes} size={24} />}
+                <span className="min-w-0 flex-1 truncate">{r.name}</span>
+                {r.count !== undefined && <span className="text-xs text-muted">{r.count}</span>}
+                {!r.custom && r.key === value && <Check className="size-3.5 text-accent" />}
+              </button>
+            ))}
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

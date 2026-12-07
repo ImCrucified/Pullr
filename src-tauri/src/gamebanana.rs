@@ -17,7 +17,7 @@ fn endpoint(path: &str) -> CmdResult<Url> {
     Url::parse(&format!("{API}/{path}")).map_err(err)
 }
 
-async fn get_json(state: &AppState, url: Url, ttl_secs: i64) -> CmdResult<Value> {
+pub(crate) async fn get_json(state: &AppState, url: Url, ttl_secs: i64) -> CmdResult<Value> {
     let key = url.as_str();
     let cached = state
         .db()
@@ -135,8 +135,8 @@ fn summary(value: &Value, prefer_leaf: bool) -> Option<GbModSummary> {
     let category_keys = if prefer_leaf {
         [
             "_aCategory",
-            "_aRootCategory",
             "_aSubCategory",
+            "_aRootCategory",
             "_aSuperCategory",
         ]
     } else {
@@ -252,7 +252,7 @@ pub async fn search(state: &AppState, game: GameId, query: &str) -> CmdResult<Ve
     let value = get_json(state, url, 600).await?;
     Ok(records(&value["_aRecords"])
         .iter()
-        .filter_map(|row| summary(row, false))
+        .filter_map(|row| summary(row, true))
         .take(10)
         .collect())
 }
@@ -279,7 +279,18 @@ async fn categories(state: &AppState, scope: &str, id: u64) -> CmdResult<Value> 
         .append_pair(scope, &id.to_string())
         .append_pair("_sSort", "a_to_z")
         .append_pair("_bShowEmpty", "true");
-    get_json(state, url, 86_400).await
+    get_json(state, url, 6 * 60 * 60).await
+}
+
+fn is_character_category(name: &str) -> bool {
+    name.bytes().any(|byte| byte.is_ascii_alphabetic())
+        && !matches!(
+            name.trim().to_ascii_lowercase().as_str(),
+            "other" | "other/misc" | "other/misc (skins)" | "misc" | "ui" | "hud"
+                | "weapon" | "weapons" | "panel" | "panels" | "w-engines"
+                | "light cones" | "effects" | "audio" | "tools" | "npc" | "npcs"
+                | "enemies" | "maps"
+        )
 }
 
 pub async fn characters(state: &AppState, game: GameId) -> CmdResult<Vec<GbCharacter>> {
@@ -290,8 +301,10 @@ pub async fn characters(state: &AppState, game: GameId) -> CmdResult<Vec<GbChara
             let name = string(&row["_sName"])?.to_ascii_lowercase();
             let priority = if name.contains("skins") && name.contains("character") {
                 2
+            } else if name == "skins" {
+                1
             } else {
-                u8::from(name == "skins")
+                return None;
             };
             Some((priority, item_count(row), category_id(row)?))
         })
@@ -312,9 +325,10 @@ pub async fn characters(state: &AppState, game: GameId) -> CmdResult<Vec<GbChara
     let mut result: Vec<_> = category_rows(&children)
         .iter()
         .filter_map(|row| {
+            let name = string(&row["_sName"]).filter(|name| is_character_category(name))?;
             Some(GbCharacter {
                 category_id: category_id(row)?,
-                name: string(&row["_sName"])?.to_owned(),
+                name: name.to_owned(),
                 icon_url: string(&row["_sIconUrl"])
                     .or_else(|| string(&row["_sIcon"]))
                     .map(str::to_owned),
@@ -441,6 +455,20 @@ pub async fn gb_mod_detail(state: State<'_, AppState>, gb_id: u64) -> CmdResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excludes_generic_and_non_latin_categories() {
+        for name in [
+            "武器和面板", " 123 ", "Other", " other/MISC ", "MISC", "UI", "hud", "Weapons",
+            "weapon", "Panel", "W-Engines", "Light Cones", "Effects", "Audio", "Tools",
+            "NPC", "NPCs", "Enemies", "Maps",
+        ] {
+            assert!(!is_character_category(name), "{name}");
+        }
+        for name in ["Ellen Joe", "Dan Heng • Imbibitor Lunae", "Bangboo", "Other Ellen"] {
+            assert!(is_character_category(name), "{name}");
+        }
+    }
 
     #[tokio::test]
     #[ignore = "требуется доступ к GameBanana"]

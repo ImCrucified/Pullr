@@ -215,48 +215,71 @@ fn move_directory(from: &Path, to: &Path) -> io::Result<()> {
 fn destination(
     mods_dir: &Path,
     name: &str,
-    gb_id: Option<u64>,
+    meta: &ModMeta,
+    filename: &str,
     assigned: &[String],
 ) -> CmdResult<(PathBuf, bool)> {
-    let stable_name = strip_disabled(name);
-    let folded_name = stable_name.to_lowercase();
-    let mut occupied = std::collections::HashSet::new();
+    let file_stem = Path::new(filename)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let variant = sanitize_name(&format!(
+        "{} — {file_stem}",
+        meta.name.as_deref().unwrap_or(name)
+    ));
+    let mut different_file = false;
     let mut update = None;
-    for entry in fs::read_dir(mods_dir).map_err(err)? {
-        let entry = entry.map_err(err)?;
-        let folder = entry.file_name();
-        let id = strip_disabled(&folder.to_string_lossy());
-        let folded_id = id.to_lowercase();
-        let index = if folded_id == folded_name {
-            Some(1)
-        } else {
-            folded_id.rsplit_once(" (").and_then(|(base, suffix)| {
-                if base != folded_name {
-                    return None;
-                }
-                suffix
-                    .strip_suffix(')')?
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&n| n >= 2)
-            })
-        };
-        if let Some(index) = index {
-            occupied.insert(index);
-            if gb_id.is_some()
-                && !assigned.contains(&id)
-                && entry.file_type().map_err(err)?.is_dir()
-                && read_meta(&entry.path()).gb_id == gb_id
-                && update
+    if let Some(gb_id) = meta.gb_id {
+        let folded_name = strip_disabled(name).to_lowercase();
+        let folded_variant = strip_disabled(&variant).to_lowercase();
+        for entry in fs::read_dir(mods_dir).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            if !entry.file_type().map_err(err)?.is_dir() {
+                continue;
+            }
+            let installed = read_meta(&entry.path());
+            if installed.gb_id != Some(gb_id) {
+                continue;
+            }
+            let exact_file = installed.gb_file_id == meta.gb_file_id;
+            if !exact_file && installed.gb_file_id.is_some() {
+                different_file = true;
+                continue;
+            }
+            let id = strip_disabled(&entry.file_name().to_string_lossy());
+            if assigned.contains(&id) {
+                continue;
+            }
+            let folded_id = id.to_lowercase();
+            let index = [folded_name.as_str(), folded_variant.as_str()]
+                .into_iter()
+                .filter_map(|base| folder_index(&folded_id, base))
+                .min();
+            if let Some(index) = index {
+                let rank = (!exact_file, index);
+                if update
                     .as_ref()
-                    .is_none_or(|(previous, _)| index < *previous)
-            {
-                update = Some((index, entry.path()));
+                    .is_none_or(|(previous, _)| rank < *previous)
+                {
+                    update = Some((rank, entry.path()));
+                }
             }
         }
     }
     if let Some((_, path)) = update {
         return Ok((path, true));
+    }
+
+    let name = if different_file { &variant } else { name };
+    let stable_name = strip_disabled(name);
+    let folded_name = stable_name.to_lowercase();
+    let mut occupied = std::collections::HashSet::new();
+    for entry in fs::read_dir(mods_dir).map_err(err)? {
+        let entry = entry.map_err(err)?;
+        let id = strip_disabled(&entry.file_name().to_string_lossy());
+        if let Some(index) = folder_index(&id.to_lowercase(), &folded_name) {
+            occupied.insert(index);
+        }
     }
     let mut index = 1;
     loop {
@@ -288,12 +311,38 @@ fn destination(
     }
 }
 
+fn folder_index(folder: &str, name: &str) -> Option<u32> {
+    if folder == name {
+        return Some(1);
+    }
+    let (base, suffix) = folder.rsplit_once(" (")?;
+    if base != name {
+        return None;
+    }
+    suffix
+        .strip_suffix(')')?
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| n >= 2)
+}
+
 /// Extract an archive, install its outermost mod roots and return their stable IDs.
 pub fn install_archive(
     archive: &Path,
     mods_dir: &Path,
     meta: ModMeta,
     temp: &Path,
+) -> CmdResult<Vec<String>> {
+    let filename = archive.file_name().unwrap_or_default().to_string_lossy();
+    install_named_archive(archive, mods_dir, meta, temp, &filename)
+}
+
+fn install_named_archive(
+    archive: &Path,
+    mods_dir: &Path,
+    meta: ModMeta,
+    temp: &Path,
+    filename: &str,
 ) -> CmdResult<Vec<String>> {
     fs::create_dir_all(temp).map_err(err)?;
     let extracted = tempfile::tempdir_in(temp).map_err(err)?;
@@ -323,7 +372,7 @@ pub fn install_archive(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let staging = tempfile::Builder::new()
-        .prefix("DISABLED_GachaMods-")
+        .prefix("DISABLED_Pullr-")
         .tempdir_in(mods_dir)
         .map_err(err)?;
     for (index, root) in roots.iter().enumerate() {
@@ -341,7 +390,7 @@ pub fn install_archive(
     let mut ids = Vec::new();
     for (index, name) in names.into_iter().enumerate() {
         let source = staging.path().join(index.to_string());
-        let (target, replacing) = destination(mods_dir, &name, meta.gb_id, &ids)?;
+        let (target, replacing) = destination(mods_dir, &name, &meta, filename, &ids)?;
         let backup = staging.path().join("previous");
         if replacing {
             fs::rename(&target, &backup)
@@ -542,9 +591,12 @@ async fn run_install(
         gb_date_modified: Some(summary.date_modified),
         thumbnail_url: summary.thumbnail,
     };
-    tauri::async_runtime::spawn_blocking(move || install_archive(&archive, &mods_dir, meta, &temp))
-        .await
-        .map_err(err)?
+    let filename = file.filename.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        install_named_archive(&archive, &mods_dir, meta, &temp, &filename)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -613,7 +665,10 @@ pub fn clear_downloads(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub async fn check_updates(state: State<'_, AppState>, game: GameId) -> CmdResult<Vec<UpdateInfo>> {
-    let mods_dir = require_mods_dir(&state, game)?;
+    // A missing mods folder just means nothing is installed yet.
+    let Some(mods_dir) = crate::games::mods_dir(&state, game) else {
+        return Ok(Vec::new());
+    };
     let installed = tauri::async_runtime::spawn_blocking(move || scan_mods(&mods_dir))
         .await
         .map_err(err)?;
@@ -667,7 +722,7 @@ pub async fn update_mod(
 }
 
 fn deep_link_ids(input: &str) -> Option<(u64, Option<u64>)> {
-    let link = input.trim().strip_prefix("gachamods:")?;
+    let link = input.trim().strip_prefix("pullr:")?;
     if let Some(link) = link.strip_prefix("//") {
         let path = link.split(['?', '#']).next()?.trim_end_matches('/');
         return match path.split('/').collect::<Vec<_>>().as_slice() {
@@ -703,7 +758,7 @@ struct DeepLink {
 
 pub fn handle_deep_link(app: &AppHandle, url: &str) {
     let Some((gb_id, file_id)) = deep_link_ids(url) else {
-        log::warn!("Не удалось распознать ссылку GachaMods");
+        log::warn!("Не удалось распознать ссылку Pullr");
         return;
     };
     let app = app.clone();
@@ -820,6 +875,51 @@ mod tests {
     }
 
     #[test]
+    fn destination_keeps_different_gamebanana_files_side_by_side() {
+        let mods = tempfile::tempdir().unwrap();
+        let base = mods.path().join("DISABLED_Skin");
+        fs::create_dir(&base).unwrap();
+        let mut meta = ModMeta {
+            name: Some("Skin: Blue".into()),
+            gb_id: Some(20),
+            gb_file_id: Some(1),
+            ..Default::default()
+        };
+        write_meta(&base, &meta).unwrap();
+        assert_eq!(
+            destination(mods.path(), "Skin", &meta, "Alternate.7z", &[]).unwrap(),
+            (base.clone(), true)
+        );
+
+        meta.gb_file_id = Some(2);
+        let variant = mods.path().join("Skin_ Blue — Alternate");
+        assert_eq!(
+            destination(mods.path(), "Skin", &meta, "Alternate.7z", &[]).unwrap(),
+            (variant.clone(), false)
+        );
+        fs::create_dir(&variant).unwrap();
+        write_meta(&variant, &meta).unwrap();
+        assert_eq!(
+            destination(mods.path(), "Skin", &meta, "Alternate.7z", &[]).unwrap(),
+            (variant, true)
+        );
+
+        write_meta(
+            &base,
+            &ModMeta {
+                gb_id: Some(20),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        meta.gb_file_id = Some(3);
+        assert_eq!(
+            destination(mods.path(), "Skin", &meta, "Third.zip", &[]).unwrap(),
+            (base, true)
+        );
+    }
+
+    #[test]
     fn install_links_use_only_supported_routes() {
         assert_eq!(
             gamebanana_mod_id("https://gamebanana.com/mods/123"),
@@ -834,12 +934,12 @@ mod tests {
             None
         );
         assert_eq!(
-            deep_link_ids("gachamods://install/Mod/123/456"),
+            deep_link_ids("pullr://install/Mod/123/456"),
             Some((123, Some(456)))
         );
-        assert_eq!(deep_link_ids("gachamods://mod/123"), Some((123, None)));
+        assert_eq!(deep_link_ids("pullr://mod/123"), Some((123, None)));
         assert_eq!(
-            deep_link_ids("gachamods:https://gamebanana.com/dl/456,Mod,123"),
+            deep_link_ids("pullr:https://gamebanana.com/dl/456,Mod,123"),
             Some((123, Some(456)))
         );
     }

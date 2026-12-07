@@ -3,9 +3,10 @@ import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-q
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Download, Eye, Heart, ImageOff, Link as LinkIcon, Plus, Search, Store as StoreIcon } from "lucide-react";
 import { api } from "../api";
-import { useGames, useGbCharacters, useMods } from "../hooks";
+import { useGames, useMods } from "../hooks";
+import { useAllCharacters } from "../lib/characters";
 import { useGame } from "../store";
-import { Badge, Button, Card, Empty, Input, Modal, PageHeader, Select, Spinner } from "../components/ui";
+import { Badge, Button, Card, Empty, Input, CharacterPicker, Modal, PageHeader, Select, Spinner } from "../components/ui";
 import { errorText, formatNumber, GAME_META, timeAgo } from "../lib/utils";
 import type { GbModSummary, GbSort } from "../types";
 import NsfwImage from "../components/NsfwImage";
@@ -65,7 +66,7 @@ export default function Store() {
   const [searchParams] = useSearchParams();
 
   const games = useGames();
-  const characters = useGbCharacters(game);
+  const characters = useAllCharacters(game);
   const mods = useMods(game);
 
   const [searchInput, setSearchInput] = useState("");
@@ -111,10 +112,13 @@ export default function Store() {
 
   const gameName = games.data?.find((g) => g.id === game)?.name ?? GAME_META[game].label;
 
-  const characterOptions = [
-    { value: 0, label: "Все персонажи" },
-    ...(characters.data ?? []).map((c) => ({ value: c.categoryId, label: `${c.name} (${c.itemCount})` })),
-  ];
+  const characterOptions = useMemo(
+    () =>
+      characters.list
+        .filter((c) => c.categoryId !== null)
+        .map((c) => ({ key: c.categoryId as number, name: c.name, iconUrl: c.iconUrl, hiRes: c.hiRes, count: c.itemCount })),
+    [characters.list],
+  );
 
   const submitLink = () => {
     const url = linkUrl.trim();
@@ -125,7 +129,7 @@ export default function Store() {
   return (
     <div>
       <PageHeader
-        title="Магазин"
+        title="Каталог"
         subtitle={`Моды с GameBanana для ${gameName}`}
         actions={
           <Button variant="primary" onClick={() => setLinkOpen(true)}>
@@ -142,7 +146,7 @@ export default function Store() {
           onChange={(e) => setSearchInput(e.target.value)}
           className="w-full sm:w-64"
         />
-        <Select value={characterId} onChange={setCharacterId} options={characterOptions} className="min-w-44" />
+        <CharacterPicker<number> value={characterId || null} onChange={(v) => setCharacterId(v ?? 0)} options={characterOptions} />
         <Select value={sort} onChange={setSort} options={SORTS} />
       </div>
 

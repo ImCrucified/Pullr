@@ -1,11 +1,34 @@
 import { useEffect } from "react";
-import { Outlet, useNavigate } from "react-router-dom";
+import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { AlertTriangle } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import Sidebar from "./Sidebar";
 import TopBar from "./TopBar";
+import LaunchDock from "./LaunchDock";
 import { events } from "../api";
-import { useApp } from "../store";
+import { useGameStatus } from "../hooks";
+import { useApp, useGame } from "../store";
+import { Button } from "./ui";
 import type { DownloadTask } from "../types";
+
+/** Slim non-blocking notice: only installing / launching depend on the mods folder. */
+function StatusBanner() {
+  const game = useGame();
+  const { status, blocked } = useGameStatus(game);
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  if (!blocked || pathname.startsWith("/settings")) return null;
+  return (
+    <div
+      className="flex items-center gap-3 border-b border-warn/30 bg-warn/10 px-7 py-1.5 text-xs text-warn"
+      title={status?.message ?? undefined}
+    >
+      <AlertTriangle className="size-4 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">Папка модов не найдена — установка и запуск недоступны</span>
+      <Button size="sm" variant="secondary" className="h-6 px-2.5" onClick={() => navigate("/settings")}>Настройки</Button>
+    </div>
+  );
+}
 
 export default function Layout() {
   const qc = useQueryClient();
@@ -17,7 +40,9 @@ export default function Layout() {
       events.onModsChanged((game) => {
         qc.invalidateQueries({ queryKey: ["mods", game] });
         qc.invalidateQueries({ queryKey: ["conflicts", game] });
+        qc.invalidateQueries({ queryKey: ["profiles", game] });
         qc.invalidateQueries({ queryKey: ["games"] });
+        qc.invalidateQueries({ queryKey: ["game-status", game] });
       }),
       events.onDownloadProgress((t) => {
         qc.setQueryData<DownloadTask[]>(["downloads"], (old = []) => {
@@ -43,13 +68,15 @@ export default function Layout() {
 
   return (
     <div className="flex h-full">
-      <Sidebar />
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="relative flex-1 flex flex-col min-w-0">
         <TopBar />
+        <StatusBanner />
         <main className="flex-1 overflow-auto px-7 py-6">
           <Outlet />
         </main>
+        <LaunchDock />
       </div>
+      <Sidebar />
     </div>
   );
 }

@@ -269,6 +269,14 @@ pub struct Settings {
     pub show_nsfw: bool,
     pub auto_check_updates: bool,
     pub last_game: Option<GameId>,
+    #[serde(default)]
+    pub launch: std::collections::HashMap<String, LaunchConfig>,
+    #[serde(default = "default_visible_games")]
+    pub visible_games: Vec<GameId>,
+}
+
+fn default_visible_games() -> Vec<GameId> {
+    GameId::ALL.to_vec()
 }
 
 impl Default for Settings {
@@ -279,6 +287,44 @@ impl Default for Settings {
             show_nsfw: false,
             auto_check_updates: true,
             last_game: None,
+            launch: Default::default(),
+            visible_games: default_visible_games(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaunchSource {
+    #[default]
+    Xxmi,
+    Steam,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchConfig {
+    #[serde(default)]
+    pub source: LaunchSource,
+    pub steam_app_id: Option<u32>,
+    pub game_exe: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamGame {
+    pub app_id: u32,
+    pub install_dir: String,
+    pub exe: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchInfo {
+    pub steam: Option<SteamGame>,
+    pub steam_running: bool,
+    pub launch_options: Option<String>,
+    pub xxmi_option_registered: bool,
+    pub game_exe: Option<String>,
+    pub recommended_launch_options: String,
 }

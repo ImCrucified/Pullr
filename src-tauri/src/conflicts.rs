@@ -4,9 +4,11 @@ use crate::library;
 use crate::models::{err, CmdResult, Conflict, ConflictKind, GameId, Severity};
 use crate::state::AppState;
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::{fs, thread};
 use tauri::State;
@@ -40,16 +42,21 @@ struct HashUse {
     kind: OverrideKind,
 }
 
-struct KeyUse {
-    key: String,
-    #[allow(dead_code)]
-    section: String,
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeySite {
+    pub ini_path: String,
+    pub section: String,
+    pub line: u32,
+    pub field: String,
+    pub raw: String,
+    pub normalized: String,
 }
 
 #[derive(Default)]
 struct ParsedIni {
     hashes: Vec<HashUse>,
-    keys: Vec<KeyUse>,
+    keys: Vec<KeySite>,
     has_mesh_override: bool,
 }
 
@@ -105,9 +112,35 @@ impl<'a> Section<'a> {
     }
 }
 
-fn decode_ini(bytes: &[u8]) -> Cow<'_, str> {
+enum IniEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Gbk,
+}
+
+impl IniEncoding {
+    fn encode(&self, text: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::Utf8 => Some(text.as_bytes().to_vec()),
+            Self::Utf8Bom => {
+                let mut bytes = vec![0xef, 0xbb, 0xbf];
+                bytes.extend_from_slice(text.as_bytes());
+                Some(bytes)
+            }
+            Self::Utf16Le => {
+                let mut bytes = vec![0xff, 0xfe];
+                bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+                Some(bytes)
+            }
+            Self::Gbk => encode_gbk(text),
+        }
+    }
+}
+
+fn decode_ini(bytes: &[u8]) -> (Cow<'_, str>, IniEncoding) {
     if let Some(utf8) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
-        return String::from_utf8_lossy(utf8);
+        return (String::from_utf8_lossy(utf8), IniEncoding::Utf8Bom);
     }
     if let Some(utf16) = bytes.strip_prefix(&[0xff, 0xfe]) {
         let units = utf16
@@ -117,14 +150,15 @@ fn decode_ini(bytes: &[u8]) -> Cow<'_, str> {
                 _ => 0xfffd,
             })
             .collect::<Vec<_>>();
-        return Cow::Owned(String::from_utf16_lossy(&units));
+        return (Cow::Owned(String::from_utf16_lossy(&units)), IniEncoding::Utf16Le);
     }
 
     match std::str::from_utf8(bytes) {
-        Ok(text) => Cow::Borrowed(text),
-        Err(_) => decode_gbk(bytes)
-            .map(Cow::Owned)
-            .unwrap_or_else(|| String::from_utf8_lossy(bytes)),
+        Ok(text) => (Cow::Borrowed(text), IniEncoding::Utf8),
+        Err(_) => match decode_gbk(bytes) {
+            Some(text) => (Cow::Owned(text), IniEncoding::Gbk),
+            None => (String::from_utf8_lossy(bytes), IniEncoding::Utf8),
+        },
     }
 }
 
@@ -165,6 +199,52 @@ fn decode_gbk(_bytes: &[u8]) -> Option<String> {
     None
 }
 
+#[cfg(windows)]
+fn encode_gbk(text: &str) -> Option<Vec<u8>> {
+    const GBK_CODE_PAGE: u32 = 936;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WideCharToMultiByte(
+            code_page: u32,
+            flags: u32,
+            input: *const u16,
+            input_len: i32,
+            output: *mut u8,
+            output_len: i32,
+            default_char: *const u8,
+            used_default_char: *mut i32,
+        ) -> i32;
+    }
+
+    let input: Vec<_> = text.encode_utf16().collect();
+    let input_len = i32::try_from(input.len()).ok()?;
+    let output_len = input_len.checked_mul(2)?;
+    let mut output = vec![0; output_len as usize];
+    // SAFETY: Both buffers are valid for the specified lengths and do not overlap.
+    let written = unsafe {
+        WideCharToMultiByte(
+            GBK_CODE_PAGE,
+            0,
+            input.as_ptr(),
+            input_len,
+            output.as_mut_ptr(),
+            output_len,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    output.truncate(written as usize);
+    Some(output)
+}
+
+#[cfg(not(windows))]
+fn encode_gbk(_text: &str) -> Option<Vec<u8>> {
+    None
+}
+
 fn normalize_key(value: &str) -> String {
     value
         .to_lowercase()
@@ -194,15 +274,20 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
-fn parse_ini(path: &Path) -> ParsedIni {
+fn key_field(field: &str) -> Option<&'static str> {
+    ["key", "back"]
+        .into_iter()
+        .find(|name| field.eq_ignore_ascii_case(name))
+}
+
+fn parse_ini(path: &Path, root: &Path) -> io::Result<ParsedIni> {
     let mut parsed = ParsedIni::default();
-    let Ok(bytes) = fs::read(path) else {
-        return parsed;
-    };
-    let text = decode_ini(&bytes);
+    let bytes = fs::read(path)?;
+    let (text, _) = decode_ini(&bytes);
+    let ini_path = path.strip_prefix(root).map_err(io::Error::other)?.to_string_lossy();
     let mut section = Section::Other;
 
-    for line in text.lines() {
+    for (line_number, line) in (1..=u32::MAX).zip(text.lines()) {
         let line = strip_comment(line);
         if line.is_empty() {
             continue;
@@ -241,14 +326,15 @@ fn parse_ini(path: &Path) -> ParsedIni {
                     parsed.has_mesh_override = true;
                 }
             }
-            Section::Key(name)
-                if field.eq_ignore_ascii_case("key") || field.eq_ignore_ascii_case("back") =>
-            {
-                let key = normalize_key(value);
-                if !key.is_empty() {
-                    parsed.keys.push(KeyUse {
-                        key,
+            Section::Key(name) => {
+                if let Some(field) = key_field(field) {
+                    parsed.keys.push(KeySite {
+                        ini_path: ini_path.to_string(),
                         section: (*name).to_owned(),
+                        line: line_number,
+                        field: field.to_owned(),
+                        raw: value.to_owned(),
+                        normalized: normalize_key(value),
                     });
                 }
             }
@@ -256,7 +342,7 @@ fn parse_ini(path: &Path) -> ParsedIni {
         }
     }
     section.finish(&mut parsed);
-    parsed
+    Ok(parsed)
 }
 
 type HashTarget = (String, Option<u32>);
@@ -269,25 +355,29 @@ struct ModUses {
     has_mesh_override: bool,
 }
 
+fn mod_ini_files(path: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
+    WalkDir::new(path)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !library::is_disabled_name(&entry.file_name().to_string_lossy())
+        })
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file() && is_ini(entry.path()))
+}
+
+fn is_ini(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+}
+
 fn read_mod_uses(path: &Path) -> ModUses {
     let mut uses = ModUses {
         gb_id: library::read_meta(path).gb_id,
         ..ModUses::default()
     };
-    let entries = WalkDir::new(path)
-        .into_iter()
-        .filter_entry(|entry| !library::is_disabled_name(&entry.file_name().to_string_lossy()))
-        .filter_map(Result::ok);
-
-    for file in entries {
-        let is_ini = file
-            .path()
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"));
-        if !file.file_type().is_file() || !is_ini {
+    for file in mod_ini_files(path) {
+        let Ok(parsed) = parse_ini(file.path(), path) else {
             continue;
-        }
-        let parsed = parse_ini(file.path());
+        };
         uses.has_mesh_override |= parsed.has_mesh_override;
         uses.hashes.extend(
             parsed
@@ -295,8 +385,9 @@ fn read_mod_uses(path: &Path) -> ModUses {
                 .into_iter()
                 .map(|hash_use| (hash_use.hash, hash_use.first_index)),
         );
-        uses.keys
-            .extend(parsed.keys.into_iter().map(|key_use| key_use.key));
+        uses.keys.extend(
+            parsed.keys.into_iter().map(|site| site.normalized).filter(|key| !key.is_empty()),
+        );
     }
 
     uses.hashes.sort_unstable();
@@ -372,7 +463,10 @@ fn record_duplicates(
 }
 
 /// Pure detection over (mod_id, mod_path) pairs of enabled mods. No DB access.
-pub fn detect(mods: &[(String, PathBuf)]) -> Vec<Conflict> {
+pub fn detect(
+    mods: &[(String, PathBuf)],
+    characters: Option<&HashMap<String, String>>,
+) -> Vec<Conflict> {
     let mut mods: Vec<_> = mods
         .iter()
         .filter(|(_, path)| {
@@ -388,16 +482,28 @@ pub fn detect(mods: &[(String, PathBuf)]) -> Vec<Conflict> {
     }
 
     let uses = read_mods_in_parallel(&mods);
+    let character_names: Vec<_> = mods
+        .iter()
+        .map(|(id, _)| {
+            characters
+                .and_then(|names| names.get(id))
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty() && !crate::library::is_sentinel_character(name))
+                .map(str::to_lowercase)
+        })
+        .collect();
     let mut hash_groups: HashMap<&HashTarget, Vec<usize>> = HashMap::new();
-    let mut key_groups: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut key_groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     let mut gb_groups: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut signatures: HashMap<&[HashTarget], Vec<usize>> = HashMap::new();
     for (index, uses) in uses.iter().enumerate() {
         for hash in &uses.hashes {
             hash_groups.entry(hash).or_default().push(index);
         }
-        for key in &uses.keys {
-            key_groups.entry(key).or_default().push(index);
+        if let Some(character) = character_names[index].as_deref() {
+            for key in &uses.keys {
+                key_groups.entry((character, key)).or_default().push(index);
+            }
         }
         if let Some(gb_id) = uses.gb_id {
             gb_groups.entry(gb_id).or_default().push(index);
@@ -442,6 +548,11 @@ pub fn detect(mods: &[(String, PathBuf)]) -> Vec<Conflict> {
         // Libraries often hook shared hashes only to run commands. Without a TextureOverride
         // that replaces a mesh/texture anywhere in the mod, treat the overlap as a warning.
         let severity = if group.iter().any(|&index| !uses[index].has_mesh_override) {
+            let first = &character_names[group[0]];
+            let all_known = group.iter().all(|&index| character_names[index].is_some());
+            if all_known && group.iter().any(|&index| &character_names[index] != first) {
+                continue;
+            }
             Severity::Warning
         } else {
             Severity::Error
@@ -459,13 +570,27 @@ pub fn detect(mods: &[(String, PathBuf)]) -> Vec<Conflict> {
             title,
         ));
     }
-    for (key, group) in key_groups.into_iter().filter(|(_, group)| group.len() > 1) {
+    // One card per set of mods sharing keys (e.g. two mods both cycling on 1..5).
+    let mut keys_by_mod_set: HashMap<Vec<usize>, Vec<String>> = HashMap::new();
+    for ((_, key), group) in key_groups.into_iter().filter(|(_, group)| group.len() > 1) {
+        keys_by_mod_set.entry(group).or_default().push(key.to_owned());
+    }
+    for (group, mut keys) in keys_by_mod_set {
+        keys.sort_unstable();
+        let title = match keys.as_slice() {
+            [key] => format!("Одна клавиша «{key}» в {} модах", group.len()),
+            _ => format!(
+                "Одинаковые клавиши ({}) в {} модах",
+                keys.iter().map(|k| format!("«{k}»")).collect::<Vec<_>>().join(", "),
+                group.len()
+            ),
+        };
         conflicts.push(conflict(
             ConflictKind::KeyBinding,
             Severity::Warning,
             mod_ids(&group),
-            vec![key.to_owned()],
-            format!("Одна клавиша «{key}» в {} модах", group.len()),
+            keys,
+            title,
         ));
     }
     conflicts.sort_unstable_by(|a, b| {
@@ -489,17 +614,137 @@ fn mark_ignored(db: &Connection, game: GameId, conflicts: &mut [Conflict]) -> ru
 }
 
 #[tauri::command]
-pub fn scan_conflicts(state: State<'_, AppState>, game: GameId) -> CmdResult<Vec<Conflict>> {
-    let mods_dir = crate::games::require_mods_dir(&state, game)?;
+pub fn scan_conflicts(
+    state: State<'_, AppState>,
+    game: GameId,
+    characters: Option<HashMap<String, String>>,
+) -> CmdResult<Vec<Conflict>> {
+    let Some(mods_dir) = crate::games::mods_dir(&state, game) else {
+        return Ok(Vec::new());
+    };
     let mods: Vec<_> = library::scan_mods(&mods_dir)
         .into_iter()
         .filter(|installed| installed.enabled)
         .map(|installed| (installed.id, PathBuf::from(installed.path)))
         .collect();
-    let mut conflicts = detect(&mods);
+    let mut conflicts = detect(&mods, characters.as_ref());
     mark_ignored(&state.db(), game, &mut conflicts)
         .map_err(|error| err(format!("Не удалось прочитать список исключений: {error}")))?;
     Ok(conflicts)
+}
+
+fn resolve_mod_path(mods_dir: &Path, mod_id: &str) -> CmdResult<PathBuf> {
+    library::find_mod_path(mods_dir, mod_id).ok_or_else(|| format!("Мод «{mod_id}» не найден"))
+}
+
+#[tauri::command]
+pub fn conflict_key_sites(
+    state: State<'_, AppState>,
+    game: GameId,
+    mod_id: String,
+) -> CmdResult<Vec<KeySite>> {
+    let Some(mods_dir) = crate::games::mods_dir(&state, game) else {
+        return Ok(Vec::new());
+    };
+    let root = resolve_mod_path(&mods_dir, &mod_id)?;
+    let mut sites = Vec::new();
+    for file in mod_ini_files(&root) {
+        let parsed = parse_ini(file.path(), &root)
+            .map_err(|error| format!("Не удалось прочитать {}: {error}", file.path().display()))?;
+        sites.extend(parsed.keys);
+    }
+    sites.sort_unstable_by(|a, b| a.ini_path.cmp(&b.ini_path).then(a.line.cmp(&b.line)));
+    Ok(sites)
+}
+
+fn resolve_mod_ini(root: &Path, relative_path: &Path) -> CmdResult<PathBuf> {
+    if relative_path.has_root() || !is_ini(relative_path) {
+        return Err("Укажите относительный путь к INI-файлу мода".into());
+    }
+    let root = root.canonicalize().map_err(|error| format!("Папка мода недоступна: {error}"))?;
+    let path = root.join(relative_path).canonicalize()
+        .map_err(|error| format!("INI-файл недоступен: {error}"))?;
+    if !path.starts_with(&root) || !path.is_file() || !is_ini(&path) {
+        return Err("Укажите INI-файл внутри папки мода".into());
+    }
+    Ok(path)
+}
+
+fn valid_key_value(value: &str) -> bool {
+    let value = value.trim_matches(' ');
+    !value.is_empty()
+        && value.split(' ').filter(|token| !token.is_empty()).all(|token| {
+            let token = token.to_ascii_lowercase();
+            token.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                || matches!(token.as_str(), "no_modifiers" | "no_ctrl" | "no_alt" | "no_shift")
+                || token.strip_prefix("vk_").is_some_and(|name| {
+                    !name.is_empty()
+                        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                })
+        })
+}
+
+fn replace_key_value(bytes: &[u8], line: u32, new_value: &str) -> CmdResult<Vec<u8>> {
+    if !valid_key_value(new_value) {
+        return Err("Недопустимое сочетание клавиш".into());
+    }
+    let (text, encoding) = decode_ini(bytes);
+    let Some(line_index) = line.checked_sub(1) else {
+        return Err("Номер строки начинается с 1".into());
+    };
+    let mut lines = text.split_inclusive('\n');
+    let offset = lines.by_ref().take(line_index as usize).map(str::len).sum::<usize>();
+    let line = lines.next().ok_or_else(|| "Строка INI-файла не найдена".to_owned())?;
+    let (field, value) = line.split_once('=').filter(|(field, _)| key_field(field.trim()).is_some())
+        .ok_or_else(|| "В указанной строке нет параметра key или back".to_owned())?;
+    let value = value.trim_end_matches(['\r', '\n']);
+    let value_start = offset + field.len() + 1 + value.len() - value.trim_start().len();
+    let value_len = strip_comment(line).split_once('=').map_or(0, |(_, value)| value.trim().len());
+
+    // The parser tolerates damaged input. Only write when all original bytes can round-trip.
+    let encoding_error = || "Не удалось сохранить исходную кодировку INI-файла".to_owned();
+    if encoding.encode(&text).as_deref() != Some(bytes) {
+        return Err(encoding_error());
+    }
+    let mut text = text.into_owned();
+    text.replace_range(value_start..value_start + value_len, new_value.trim_matches(' '));
+    encoding.encode(&text).ok_or_else(encoding_error)
+}
+
+fn save_rebound_ini(path: &Path, original: &[u8], updated: &[u8]) -> io::Result<()> {
+    let directory = path.parent().ok_or_else(|| io::Error::other("Нет папки INI-файла"))?;
+    let mut backup_path = path.as_os_str().to_os_string();
+    backup_path.push(".bak");
+    let mut backup = tempfile::NamedTempFile::new_in(directory)?;
+    backup.write_all(original)?;
+    match backup.persist_noclobber(backup_path) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.error),
+    }
+
+    let mut replacement = tempfile::NamedTempFile::new_in(directory)?;
+    replacement.write_all(updated)?;
+    replacement.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rebind_key(
+    state: State<'_, AppState>,
+    game: GameId,
+    mod_id: String,
+    ini_path: String,
+    line: u32,
+    new_value: String,
+) -> CmdResult<()> {
+    let mods_dir = crate::games::require_mods_dir(&state, game)?;
+    let root = resolve_mod_path(&mods_dir, &mod_id)?;
+    let path = resolve_mod_ini(&root, Path::new(&ini_path))?;
+    let original = fs::read(&path).map_err(|error| format!("Не удалось прочитать INI-файл: {error}"))?;
+    let updated = replace_key_value(&original, line, &new_value)?;
+    save_rebound_ini(&path, &original, &updated)
+        .map_err(|error| format!("Не удалось сохранить INI-файл: {error}"))
 }
 
 fn set_ignored(
@@ -533,7 +778,6 @@ mod tests {
     use super::*;
     use crate::models::ModMeta;
     use std::fmt::Write as _;
-    use std::io;
     use std::time::Instant;
 
     const MESH: &str =
@@ -551,7 +795,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let a = fixture(root.path(), "A", MESH);
         let b = fixture(root.path(), "B", MESH);
-        let found = detect(&[a, b]);
+        let found = detect(&[a, b], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, ConflictKind::Hash);
         assert_eq!(found[0].severity, Severity::Error);
@@ -571,7 +815,7 @@ mod tests {
             &format!("{MESH}match_first_index = 12345"),
         );
         let c = fixture(root.path(), "C", MESH);
-        assert!(detect(&[a, b, c]).is_empty());
+        assert!(detect(&[a, b, c], None).is_empty());
     }
 
     #[test]
@@ -584,7 +828,7 @@ mod tests {
         fs::create_dir_all(&disabled).unwrap();
         fs::write(disabled.join("active.ini"), MESH).unwrap();
         let c = fixture(root.path(), "disabled_C", MESH);
-        assert!(detect(&[a, b, c]).is_empty());
+        assert!(detect(&[a, b, c], None).is_empty());
     }
 
     #[test]
@@ -595,13 +839,13 @@ mod tests {
         let nested = b.1.join("2-简 武器鎏光");
         fs::create_dir(&nested).unwrap();
         fs::write(nested.join("голова.InI"), MESH).unwrap();
-        let found = detect(&[a, b]);
+        let found = detect(&[a, b], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].mods, ["Hide UI＆UID", "Мод"]);
     }
 
     #[test]
-    fn normalizes_key_and_back_bindings() {
+    fn groups_normalized_key_and_back_bindings_for_the_same_character() {
         let root = tempfile::tempdir().unwrap();
         let a = fixture(
             root.path(),
@@ -613,17 +857,43 @@ mod tests {
             "B",
             "[kEyB]\nKEY = no_modifiers  vk_up\nBACK = No_Ctrl NO_ALT no_shift\tcTrL X ; toggle\n",
         );
-        let found = detect(&[a, b]);
-        assert_eq!(found.len(), 2);
-        assert!(found
-            .iter()
-            .all(|item| item.kind == ConflictKind::KeyBinding
-                && item.severity == Severity::Warning
-                && item.mods == ["A", "B"]));
-        assert!(found.iter().any(|item| item.details == ["ctrl x"]));
-        assert!(found
-            .iter()
-            .any(|item| item.title == "Одна клавиша «vk_up» в 2 модах"));
+        let c = fixture(root.path(), "C", "[KeyC]\nkey = vk_up\n");
+        let characters = HashMap::from([
+            ("A".to_owned(), " Фаенон ".to_owned()),
+            ("B".to_owned(), "фаенон".to_owned()),
+            ("C".to_owned(), "Кирена".to_owned()),
+        ]);
+        let found = detect(&[a, b, c], Some(&characters));
+        // Both shared keys of the same mod pair are merged into one card.
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, ConflictKind::KeyBinding);
+        assert_eq!(found[0].severity, Severity::Warning);
+        assert_eq!(found[0].mods, ["A", "B"]);
+        assert_eq!(found[0].details, ["ctrl x", "vk_up"]);
+        assert_eq!(found[0].title, "Одинаковые клавиши («ctrl x», «vk_up») в 2 модах");
+    }
+
+    #[test]
+    fn different_characters_can_share_a_key() {
+        let root = tempfile::tempdir().unwrap();
+        let mods = ["A", "B"].map(|name| fixture(root.path(), name, "[KeyA]\nkey = Q\n"));
+        let characters = HashMap::from([
+            ("A".to_owned(), "Фаенон".to_owned()),
+            ("B".to_owned(), "Кирена".to_owned()),
+        ]);
+        assert!(detect(&mods, Some(&characters)).is_empty());
+    }
+
+    #[test]
+    fn unknown_characters_can_share_a_key_with_anyone() {
+        let root = tempfile::tempdir().unwrap();
+        let mods = ["A", "B", "C"].map(|name| fixture(root.path(), name, "[KeyA]\nkey = Q\n"));
+        let characters = HashMap::from([
+            ("A".to_owned(), "Кирена".to_owned()),
+            ("B".to_owned(), "  ".to_owned()),
+        ]);
+        assert!(detect(&mods, Some(&characters)).is_empty());
+        assert!(detect(&mods, None).is_empty());
     }
 
     #[test]
@@ -640,8 +910,8 @@ mod tests {
         bytes.push(0x00);
         let path = b.1.join("mod.ini");
         fs::write(&path, bytes).unwrap();
-        assert_eq!(parse_ini(&path).hashes[0].section, "TextureOverride材质");
-        let found = detect(&[a, b]);
+        assert_eq!(parse_ini(&path, &b.1).unwrap().hashes[0].section, "TextureOverride材质");
+        let found = detect(&[a, b], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].details, ["94281d71"]);
     }
@@ -656,7 +926,7 @@ mod tests {
             b"[TextureOverride\xb2\xe2\xca\xd4]\nhash = 94281d71\n; invalid tail \x81",
         )
         .unwrap();
-        let parsed = parse_ini(&path);
+        let parsed = parse_ini(&path, root.path()).unwrap();
         assert_eq!(parsed.hashes.len(), 1);
         assert_eq!(parsed.hashes[0].section, "TextureOverride测试");
         assert_eq!(parsed.hashes[0].hash, "94281d71");
@@ -676,7 +946,7 @@ mod tests {
             "[KeyA]\nkey = '\n",
         );
         let (_, path) = fixture(root.path(), "A", contents);
-        let parsed = parse_ini(&path.join("mod.ini"));
+        let parsed = parse_ini(&path.join("mod.ini"), &path).unwrap();
         assert!(!parsed.has_mesh_override);
         assert_eq!(parsed.hashes.len(), 2);
         assert_eq!(parsed.hashes[0].kind, OverrideKind::Shader);
@@ -684,8 +954,102 @@ mod tests {
         assert_eq!(parsed.hashes[0].first_index, Some(12));
         assert_eq!(parsed.hashes[1].kind, OverrideKind::ShaderRegexp);
         assert_eq!(parsed.keys.len(), 1);
-        assert_eq!(parsed.keys[0].key, "'");
-        assert_eq!(parsed.keys[0].section, "KeyA");
+        assert_eq!(
+            parsed.keys[0],
+            KeySite {
+                ini_path: "mod.ini".into(),
+                section: "KeyA".into(),
+                line: 16,
+                field: "key".into(),
+                raw: "'".into(),
+                normalized: "'".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn records_nested_key_sites_inside_a_disabled_mod() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, mod_path) = fixture(root.path(), "DISABLED_A", "");
+        assert_eq!(library::find_mod_path(root.path(), "A").unwrap(), mod_path);
+        let relative_path = Path::new("папка").join("config.ini");
+        fs::create_dir(mod_path.join("папка")).unwrap();
+        let path = mod_path.join(&relative_path);
+        fs::write(&path, "[KeySwap]\r\n\r\n BACK = No_Shift  VK_F1 ; переключить\nkey = \n").unwrap();
+        let entry = mod_ini_files(&mod_path).find(|entry| entry.path() == path).unwrap();
+        let sites = parse_ini(entry.path(), &mod_path).unwrap().keys;
+        assert_eq!(sites.len(), 2);
+        assert_eq!(
+            sites[0],
+            KeySite {
+                ini_path: relative_path.to_string_lossy().into_owned(),
+                section: "KeySwap".into(),
+                line: 3,
+                field: "back".into(),
+                raw: "No_Shift  VK_F1".into(),
+                normalized: "vk_f1".into(),
+            }
+        );
+        assert_eq!(sites[1].line, 4);
+        assert!(sites[1].raw.is_empty());
+    }
+
+    #[test]
+    fn rebind_preserves_bom_comments_and_line_endings() {
+        let original = "[Key切换]\r\n\t BaCk  =  NO_SHIFT F1 \t; переключить\r\nkey = A\n; хвост";
+        let expected = "[Key切换]\r\n\t BaCk  =  Ctrl VK_OEM_1 \t; переключить\r\nkey = A\n; хвост";
+        let utf8_bom = |text: &str| [b"\xef\xbb\xbf", text.as_bytes()].concat();
+        let utf16_le = |text: &str| {
+            let mut bytes = vec![0xff, 0xfe];
+            bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+            bytes
+        };
+        for (original, expected) in [
+            (utf8_bom(original), utf8_bom(expected)),
+            (utf16_le(original), utf16_le(expected)),
+            (original.as_bytes().to_vec(), expected.as_bytes().to_vec()),
+        ] {
+            assert_eq!(replace_key_value(&original, 2, "Ctrl VK_OEM_1").unwrap(), expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rebind_preserves_gbk_text() {
+        let original = b"[Key\xb2\xe2\xca\xd4]\r\nkey = A ; \xb2\xe2\xca\xd4\r\n";
+        let expected = b"[Key\xb2\xe2\xca\xd4]\r\nkey = B ; \xb2\xe2\xca\xd4\r\n";
+        assert_eq!(replace_key_value(original, 2, "B").unwrap(), expected);
+    }
+
+    #[test]
+    fn rebind_validates_the_line_and_new_value() {
+        let original = b"[KeyA]\nkey = ; ; bind semicolon\n; key = H\ntype = cycle\nback =   ";
+        for line in [0, 1, 3, 4, 6] {
+            assert!(replace_key_value(original, line, "A").is_err());
+        }
+        for value in ["", "  ", "VK_", "ctrl\tA", "a\nb", "A ; comment", "no_foo", "A=1"] {
+            assert!(replace_key_value(original, 2, value).is_err(), "{value:?}");
+        }
+        let updated = replace_key_value(original, 2, "no_modifiers 7").unwrap();
+        assert_eq!(updated, b"[KeyA]\nkey = no_modifiers 7 ; bind semicolon\n; key = H\ntype = cycle\nback =   ");
+        assert!(replace_key_value(&updated, 5, "F2").unwrap().ends_with(b"back =   F2"));
+    }
+
+    #[test]
+    fn rebind_keeps_the_first_backup_and_rejects_paths_outside_the_mod() {
+        let root = tempfile::tempdir().unwrap();
+        let original = "[KeyA]\nkey = A";
+        let (_, mod_path) = fixture(root.path(), "A", original);
+        let (_, sibling_path) = fixture(root.path(), "AB", original);
+        assert!(resolve_mod_ini(&mod_path, &Path::new("..").join("AB").join("mod.ini")).is_err());
+        assert!(resolve_mod_ini(&mod_path, &sibling_path.join("mod.ini")).is_err());
+        let path = resolve_mod_ini(&mod_path, Path::new("mod.ini")).unwrap();
+        let first = replace_key_value(original.as_bytes(), 2, "B").unwrap();
+        save_rebound_ini(&path, original.as_bytes(), &first).unwrap();
+        let second = replace_key_value(&fs::read(&path).unwrap(), 2, "C").unwrap();
+        save_rebound_ini(&path, &first, &second).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"[KeyA]\nkey = C");
+        assert_eq!(fs::read(mod_path.join("mod.ini.bak")).unwrap(), original.as_bytes());
     }
 
     #[test]
@@ -699,7 +1063,7 @@ mod tests {
         };
         library::write_meta(&a.1, &meta).unwrap();
         library::write_meta(&b.1, &meta).unwrap();
-        let found = detect(&[a, b]);
+        let found = detect(&[a, b], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].mods, ["A", "B"]);
         assert_eq!(found[0].kind, ConflictKind::Duplicate);
@@ -712,7 +1076,7 @@ mod tests {
     fn three_mods_sharing_a_hash_have_one_conflict() {
         let root = tempfile::tempdir().unwrap();
         let mods = ["C", "A", "B"].map(|name| fixture(root.path(), name, MESH));
-        let found = detect(&mods);
+        let found = detect(&mods, None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, ConflictKind::Hash);
         assert_eq!(found[0].mods, ["A", "B", "C"]);
@@ -730,7 +1094,7 @@ mod tests {
             };
             library::write_meta(path, &meta).unwrap();
         }
-        let found = detect(&mods);
+        let found = detect(&mods, None);
         assert_eq!(found.len(), 2);
         assert!(found
             .iter()
@@ -752,7 +1116,7 @@ mod tests {
             &format!("{third}{second}match_index_count = 9\n{MESH}"),
         );
         fs::write(b.1.join("repeat.ini"), MESH).unwrap();
-        let found = detect(&[a, b]);
+        let found = detect(&[a, b], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, ConflictKind::Duplicate);
         assert_eq!(
@@ -769,7 +1133,7 @@ mod tests {
             .collect();
         let a = fixture(root.path(), "A", &contents);
         let b = fixture(root.path(), "B", &contents);
-        let found = detect(&[a, b]);
+        let found = detect(&[a, b], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, ConflictKind::Hash);
         assert_eq!(found[0].details.len(), 3);
@@ -784,9 +1148,35 @@ mod tests {
             "B",
             "[TextureOverrideHook]\nhash = 94281d71\nif $enabled == 1\nrun = CommandListHook\n$seen = 1\nendif\n[ShaderOverrideOther]\nib = ResourceFoo\n",
         );
-        let found = detect(&[a, b]);
+        let found = detect(&[a, b], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, ConflictKind::Hash);
+        assert_eq!(found[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn shared_hashes_for_different_known_characters_require_mesh_overrides() {
+        let root = tempfile::tempdir().unwrap();
+        let a = fixture(root.path(), "A", MESH);
+        let b = fixture(root.path(), "B", "[TextureOverrideHook]\nhash = 94281d71\n");
+        let c = fixture(root.path(), "C", MESH);
+        let characters = HashMap::from([
+            ("A".to_owned(), "Фаенон".to_owned()),
+            ("B".to_owned(), "Кирена".to_owned()),
+            ("C".to_owned(), "Кирена".to_owned()),
+        ]);
+        assert!(detect(&[a.clone(), b.clone()], Some(&characters)).is_empty());
+        let found = detect(&[a.clone(), c], Some(&characters));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, ConflictKind::Hash);
+        assert_eq!(found[0].severity, Severity::Error);
+
+        let same_character = HashMap::from([
+            ("A".to_owned(), " Кирена ".to_owned()),
+            ("B".to_owned(), "киРена".to_owned()),
+        ]);
+        let found = detect(&[a, b], Some(&same_character));
+        assert_eq!(found.len(), 1);
         assert_eq!(found[0].severity, Severity::Warning);
     }
 
@@ -813,7 +1203,11 @@ mod tests {
                 &format!("{shared_three}ib = ResourceBody\n{keys}"),
             ),
         ];
-        let before = detect(&mods);
+        let characters = HashMap::from([
+            ("A".to_owned(), "Кирена".to_owned()),
+            ("C".to_owned(), "Кирена".to_owned()),
+        ]);
+        let before = detect(&mods, Some(&characters));
         assert_eq!(before.len(), 3);
         assert_eq!(before[0].kind, ConflictKind::Hash);
         assert_eq!(before[0].severity, Severity::Error);
@@ -829,7 +1223,7 @@ mod tests {
         assert_eq!(before[2].severity, Severity::Warning);
         let mut reversed = mods;
         reversed.reverse();
-        let after = detect(&reversed);
+        let after = detect(&reversed, Some(&characters));
         let ids = |items: &[Conflict]| items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&before), ids(&after));
         assert!(before.iter().all(
@@ -843,7 +1237,7 @@ mod tests {
         let db = crate::db::open(&root.path().join("conflicts.db")).unwrap();
         let a = fixture(root.path(), "A", MESH);
         let b = fixture(root.path(), "B", MESH);
-        let mut found = detect(&[a, b]);
+        let mut found = detect(&[a, b], None);
         let id = found[0].id.clone();
         set_ignored(&db, GameId::Zzz, &id, true).unwrap();
         set_ignored(&db, GameId::Zzz, &id, true).unwrap();
@@ -896,7 +1290,7 @@ mod tests {
         }
 
         let start = Instant::now();
-        let found = detect(&mods);
+        let found = detect(&mods, None);
         println!(
             "{MOD_COUNT} модов, {} INI, {} записей о хешах | {} мс",
             MOD_COUNT * FILES_PER_MOD,
@@ -938,7 +1332,7 @@ mod tests {
             }
 
             let start = Instant::now();
-            let found = detect(&mods);
+            let found = detect(&mods, None);
             let mut hashes = 0;
             let mut key_bindings = 0;
             let mut duplicates = 0;

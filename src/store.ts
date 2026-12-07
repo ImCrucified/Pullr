@@ -8,6 +8,9 @@ interface AppStore {
   /** Library: show mods grouped by character instead of a flat grid */
   libraryView: "grid" | "characters";
   setLibraryView: (v: "grid" | "characters") => void;
+  /** ModDetail gallery grid thumbnail size */
+  galleryThumb: "s" | "m" | "l";
+  setGalleryThumb: (v: "s" | "m" | "l") => void;
 }
 
 export const useApp = create<AppStore>()(
@@ -17,6 +20,8 @@ export const useApp = create<AppStore>()(
       setGame: (game) => set({ game }),
       libraryView: "grid",
       setLibraryView: (libraryView) => set({ libraryView }),
+      galleryThumb: "m",
+      setGalleryThumb: (galleryThumb) => set({ galleryThumb }),
     }),
     { name: "gachamods-app" },
   ),

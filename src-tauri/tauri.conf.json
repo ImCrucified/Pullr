@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "GachaMods",
+  "productName": "Pullr",
   "version": "0.1.0",
   "identifier": "dev.gachamods.app",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "GachaMods",
+        "title": "Pullr",
         "width": 1320,
         "height": 840,
         "minWidth": 1024,
@@ -31,7 +31,7 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["gachamods"]
+        "schemes": ["pullr"]
       }
     }
   },

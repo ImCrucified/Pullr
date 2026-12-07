@@ -1,8 +1,12 @@
 //! Game registry, XXMI detection, settings, launching.
 
-use crate::models::{err, CmdResult, GameId, GameInfo, Settings};
+use crate::models::{err, CmdResult, GameId, GameInfo, LaunchConfig, LaunchInfo, LaunchSource, Settings, SteamGame};
 use crate::state::AppState;
-use std::path::PathBuf;
+use crate::steam;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 use tauri::State;
 
 pub struct GameDef {
@@ -26,25 +30,25 @@ pub fn game_def(id: GameId) -> GameDef {
 pub fn xxmi_root(settings: &Settings) -> Option<PathBuf> {
     if let Some(p) = &settings.xxmi_path {
         let p = PathBuf::from(p);
-        if p.exists() {
+        if p.is_dir() {
             return Some(p);
         }
     }
     let p = dirs::config_dir()?.join("XXMI Launcher");
-    p.exists().then_some(p)
+    p.is_dir().then_some(p)
 }
 
 /// Mods folder for a game: custom override, else `<XXMI>/<IMPORTER>/Mods`.
 pub fn mods_dir_from(settings: &Settings, game: GameId) -> Option<PathBuf> {
     if let Some(p) = settings.mods_dirs.get(game.as_str()) {
         let p = PathBuf::from(p);
-        if p.exists() {
+        if p.is_dir() {
             return Some(p);
         }
     }
     let root = xxmi_root(settings)?;
     let p = root.join(game_def(game).importer).join("Mods");
-    p.exists().then_some(p)
+    p.is_dir().then_some(p)
 }
 
 pub fn mods_dir(state: &AppState, game: GameId) -> Option<PathBuf> {
@@ -64,13 +68,63 @@ pub fn require_mods_dir(state: &AppState, game: GameId) -> CmdResult<PathBuf> {
 }
 
 fn enabled_importers(root: &PathBuf) -> Vec<String> {
-    let cfg = root.join("XXMI Launcher Config.json");
-    let Ok(text) = std::fs::read_to_string(cfg) else { return vec![] };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return vec![] };
+    let Some(v) = xxmi_config(root) else { return vec![] };
     v["Launcher"]["enabled_importers"]
         .as_array()
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default()
+}
+
+fn xxmi_config(root: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(root.join("XXMI Launcher Config.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStatus {
+    pub mods_dir: Option<String>,
+    pub mods_dir_exists: bool,
+    pub importer_enabled: bool,
+    pub can_install: bool,
+    pub can_launch: bool,
+    pub message: Option<String>,
+}
+
+#[tauri::command]
+pub fn game_status(state: State<'_, AppState>, game: GameId) -> GameStatus {
+    let settings = state.settings.lock().unwrap().clone();
+    let root = xxmi_root(&settings);
+    let def = game_def(game);
+    let dir = mods_dir_from(&settings, game);
+    let mods_dir_exists = dir.is_some();
+    let mods_dir = dir
+        .or_else(|| settings.mods_dirs.get(game.as_str()).map(PathBuf::from))
+        .or_else(|| root.as_ref().map(|root| root.join(def.importer).join("Mods")));
+    let importer_enabled = root.as_ref().is_some_and(|root| {
+        enabled_importers(root).iter().any(|importer| importer == def.importer)
+    });
+    let message = if !mods_dir_exists {
+        Some(format!("Папка модов не найдена. Включите {} в XXMI Launcher или укажите папку в настройках.", def.importer))
+    } else {
+        modded_launcher(root.as_deref(), game, importer_enabled)
+            .and_then(|_| {
+                let config = launch_config(&settings, game);
+                if config.source == LaunchSource::Steam {
+                    modded_steam_app_id(&config, game)?;
+                }
+                Ok(())
+            })
+            .err()
+    };
+    GameStatus {
+        mods_dir: mods_dir.map(|dir| dir.to_string_lossy().into_owned()),
+        mods_dir_exists,
+        importer_enabled,
+        can_install: mods_dir_exists,
+        can_launch: message.is_none(),
+        message,
+    }
 }
 
 #[tauri::command]
@@ -115,7 +169,7 @@ pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResul
 }
 
 #[tauri::command]
-pub fn set_mods_dir(state: State<'_, AppState>, game: GameId, path: Option<String>) -> CmdResult<()> {
+pub fn set_mods_dir(app: tauri::AppHandle, state: State<'_, AppState>, game: GameId, path: Option<String>) -> CmdResult<()> {
     {
         let mut s = state.settings.lock().unwrap();
         match path {
@@ -130,22 +184,282 @@ pub fn set_mods_dir(state: State<'_, AppState>, game: GameId, path: Option<Strin
             }
         }
     }
-    state.save_settings().map_err(err)
+    state.save_settings().map_err(err)?;
+    // Re-watch so a newly chosen folder is tracked without restarting the app.
+    crate::library::start_watcher(app);
+    Ok(())
 }
 
-/// Start the game through XXMI Launcher with the right importer.
-#[tauri::command]
-pub fn launch_game(state: State<'_, AppState>, game: GameId) -> CmdResult<()> {
-    let settings = state.settings.lock().unwrap().clone();
-    let root = xxmi_root(&settings).ok_or("XXMI Launcher не найден")?;
-    let exe = root.join("Resources").join("Bin").join("XXMI Launcher.exe");
-    if !exe.exists() {
+fn launch_config(settings: &Settings, game: GameId) -> LaunchConfig {
+    settings.launch.get(game.as_str()).cloned().unwrap_or_default()
+}
+
+fn detected_steam_game(config: &LaunchConfig, game: GameId) -> Option<SteamGame> {
+    match config.steam_app_id {
+        Some(app_id) => steam::find_game(game, Some(app_id)),
+        None => steam::detect_game(game),
+    }
+}
+
+fn steam_app_id(config: &LaunchConfig, detected: Option<&SteamGame>) -> Option<u32> {
+    config.steam_app_id.or_else(|| detected.map(|game| game.app_id))
+}
+
+fn xxmi_launcher(root: &Path) -> PathBuf {
+    root.join("Resources").join("Bin").join("XXMI Launcher.exe")
+}
+
+fn modded_launcher(root: Option<&Path>, game: GameId, importer_enabled: bool) -> CmdResult<PathBuf> {
+    let root = root.ok_or("XXMI Launcher не найден")?;
+    let exe = xxmi_launcher(root);
+    if !exe.is_file() {
         return Err(format!("Не найден {}", exe.display()));
     }
-    std::process::Command::new(&exe)
-        .args(["--nogui", "--xxmi", game_def(game).importer])
-        .current_dir(exe.parent().unwrap())
-        .spawn()
-        .map_err(err)?;
+    if !importer_enabled {
+        return Err(format!("Включите {} в XXMI Launcher", game_def(game).importer));
+    }
+    Ok(exe)
+}
+
+fn modded_steam_app_id(config: &LaunchConfig, game: GameId) -> CmdResult<u32> {
+    let app_id = config.steam_app_id
+        .or_else(|| steam::detect_game(game).map(|steam| steam.app_id))
+        .ok_or("Укажите Steam App ID в настройках")?;
+    if !steam::launch_options(app_id).as_deref().is_some_and(has_xxmi_option) {
+        return Err("Зарегистрируйте параметры запуска XXMI для Steam в настройках".into());
+    }
+    Ok(app_id)
+}
+
+fn xxmi_game_exe(settings: &Settings, game: GameId) -> Option<PathBuf> {
+    let root = xxmi_root(settings)?;
+    let config = xxmi_config(&root)?;
+    let folder = config["Importers"][game_def(game).importer]["Importer"]["game_folder"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())?;
+    steam::known_game_exe(&root.join(folder), game)
+}
+
+fn resolve_game_exe(
+    settings: &Settings,
+    config: &LaunchConfig,
+    game: GameId,
+    detected: Option<&SteamGame>,
+) -> Option<PathBuf> {
+    let manual = config.game_exe.as_ref().map(PathBuf::from).filter(|path| path.is_file());
+    let steam_exe = || detected.and_then(|game| game.exe.as_ref()).map(PathBuf::from);
+    manual.or_else(|| match config.source {
+        LaunchSource::Xxmi => xxmi_game_exe(settings, game).or_else(steam_exe),
+        LaunchSource::Steam => steam_exe().or_else(|| xxmi_game_exe(settings, game)),
+    })
+}
+
+fn build_xxmi_options(root: &Path, game: GameId) -> String {
+    format!(
+        "\"{}\" --nogui --xxmi {} %COMMAND%",
+        xxmi_launcher(root).display(),
+        game_def(game).importer
+    )
+}
+
+fn recommended_options(settings: &Settings, game: GameId) -> String {
+    let root = xxmi_root(settings)
+        .or_else(|| settings.xxmi_path.as_ref().map(PathBuf::from))
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("XXMI Launcher")))
+        .unwrap_or_else(|| PathBuf::from("XXMI Launcher"));
+    build_xxmi_options(&root, game)
+}
+
+fn has_xxmi_option(options: &str) -> bool {
+    options.to_ascii_lowercase().contains("xxmi launcher.exe")
+}
+
+const STEAM_COMMAND: &str = "%COMMAND%";
+
+fn update_xxmi_options(
+    options: Option<&str>,
+    recommended: &str,
+    game: GameId,
+    enabled: bool,
+) -> Option<String> {
+    use once_cell::sync::Lazy;
+    use regex::Regex;
+
+    static XXMI: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?i)"[^"\r\n]*XXMI Launcher\.exe" --nogui --xxmi (ZZMI|SRMI|GIMI|EFMI) ( ?)%COMMAND%"#).unwrap()
+    });
+
+    let current = options.unwrap_or_default();
+    let registered = XXMI.captures(current).filter(|captures| {
+        captures[1].eq_ignore_ascii_case(game_def(game).importer)
+    });
+    if enabled {
+        let prefix = recommended.strip_suffix(STEAM_COMMAND).unwrap();
+        if let Some(captures) = registered {
+            let mut updated = current.to_owned();
+            let wrapper = captures.get(0).unwrap();
+            updated.replace_range(wrapper.range(), &format!("{prefix}{}{STEAM_COMMAND}", &captures[2]));
+            return Some(updated);
+        }
+        if has_xxmi_option(current) {
+            return options.map(String::from);
+        }
+        if current.is_empty() {
+            return Some(recommended.to_owned());
+        }
+        if let Some(command) = current.find(STEAM_COMMAND) {
+            let mut updated = current.to_owned();
+            updated.replace_range(command..command + STEAM_COMMAND.len(), recommended);
+            return Some(updated);
+        }
+        // The extra space records that Steam originally had no explicit %COMMAND%.
+        return Some(format!("{prefix} {STEAM_COMMAND} {current}"));
+    }
+
+    let Some(captures) = registered else { return options.map(String::from) };
+    let wrapper = captures.get(0).unwrap();
+    if wrapper.as_str() == current {
+        return None;
+    }
+    if wrapper.start() == 0 && !captures[2].is_empty() {
+        if let Some(original) = current[wrapper.end()..].strip_prefix(' ') {
+            return Some(original.to_owned());
+        }
+    }
+    let mut updated = current.to_owned();
+    updated.replace_range(wrapper.range(), STEAM_COMMAND);
+    Some(updated)
+}
+
+fn spawn_game_exe(exe: PathBuf, steam_id: Option<u32>) -> CmdResult<()> {
+    let exe = std::path::absolute(exe).map_err(err)?;
+    let mut command = Command::new(&exe);
+    command.current_dir(exe.parent().ok_or("Не найдена папка игры")?);
+    if let Some(app_id) = steam_id {
+        let app_id = app_id.to_string();
+        command.env("SteamAppId", &app_id).env("SteamGameId", &app_id);
+    }
+    command.spawn().map_err(err)?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn launch_game(state: State<'_, AppState>, game: GameId, modded: Option<bool>) -> CmdResult<()> {
+    let settings = state.settings.lock().unwrap().clone();
+    let config = launch_config(&settings, game);
+    let modded = modded.unwrap_or(true);
+    if modded {
+        require_mods_dir(&state, game)?;
+        let root = xxmi_root(&settings);
+        let importer_enabled = root.as_ref().is_some_and(|root| {
+            enabled_importers(root).iter().any(|importer| importer == game_def(game).importer)
+        });
+        let exe = modded_launcher(root.as_deref(), game, importer_enabled)?;
+        if config.source == LaunchSource::Steam {
+            let app_id = modded_steam_app_id(&config, game)?;
+            return tauri_plugin_opener::open_url(format!("steam://rungameid/{app_id}"), None::<&str>)
+                .map_err(err);
+        }
+        Command::new(&exe)
+            .args(["--nogui", "--xxmi", game_def(game).importer])
+            .current_dir(exe.parent().unwrap())
+            .spawn()
+            .map_err(err)?;
+        return Ok(());
+    }
+
+    let detected = detected_steam_game(&config, game);
+    let app_id = if config.source == LaunchSource::Steam {
+        Some(steam_app_id(&config, detected.as_ref()).ok_or("Укажите Steam App ID в настройках")?)
+    } else {
+        None
+    };
+    let exe = resolve_game_exe(&settings, &config, game, detected.as_ref())
+        .ok_or("Укажите путь к игре в настройках")?;
+    if app_id.is_some() && !steam::is_steam_running() {
+        tauri_plugin_opener::open_url("steam://open/main", None::<&str>).map_err(err)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !steam::is_steam_running() {
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Steam ещё запускается. Откройте Steam и повторите запуск игры.".into());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    // A Steam URI would apply the saved XXMI options. Launch the executable directly
+    // with Steam running for DRM, since we cannot track game exit to restore options.
+    spawn_game_exe(exe, app_id)
+}
+
+#[tauri::command]
+pub fn detect_launch(state: State<'_, AppState>, game: GameId) -> LaunchInfo {
+    let settings = state.settings.lock().unwrap().clone();
+    let config = launch_config(&settings, game);
+    let steam = detected_steam_game(&config, game);
+    let launch_options = steam_app_id(&config, steam.as_ref()).and_then(steam::launch_options);
+    let game_exe = resolve_game_exe(&settings, &config, game, steam.as_ref())
+        .map(|path| path.to_string_lossy().into_owned());
+    LaunchInfo {
+        steam,
+        steam_running: steam::is_steam_running(),
+        xxmi_option_registered: launch_options.as_deref().is_some_and(has_xxmi_option),
+        launch_options,
+        game_exe,
+        recommended_launch_options: recommended_options(&settings, game),
+    }
+}
+
+#[tauri::command]
+pub fn set_steam_xxmi_option(state: State<'_, AppState>, game: GameId, enabled: bool) -> Result<(), String> {
+    let settings = state.settings.lock().unwrap().clone();
+    let config = launch_config(&settings, game);
+    let app_id = config.steam_app_id.or_else(|| steam::detect_game(game).map(|steam| steam.app_id))
+        .ok_or("Укажите Steam App ID в настройках")?;
+    let recommended = recommended_options(&settings, game);
+    steam::update_launch_options(app_id, |old| update_xxmi_options(old, &recommended, game, enabled))
+        .map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_quoted_options_for_all_importers() {
+        let root = Path::new("XXMI Launcher");
+        for (game, importer) in GameId::ALL.into_iter().zip(["ZZMI", "SRMI", "GIMI", "EFMI"]) {
+            let expected = format!("\"{}\" --nogui --xxmi {importer} %COMMAND%", xxmi_launcher(root).display());
+            assert_eq!(build_xxmi_options(root, game), expected);
+        }
+    }
+
+    #[test]
+    fn toggling_preserves_custom_options_and_uses_each_original_command_form() {
+        let game = GameId::Hsr;
+        let options = build_xxmi_options(Path::new("XXMI Launcher"), game);
+        for original in [None, Some("-fullscreen"), Some("wrapper %COMMAND% -fullscreen"), Some("%COMMAND%  -arg")] {
+            let enabled = update_xxmi_options(original, &options, game, true).unwrap();
+            assert!(has_xxmi_option(&enabled));
+            assert_eq!(update_xxmi_options(Some(&enabled), &options, game, true), Some(enabled.clone()));
+            let changed_root = build_xxmi_options(Path::new("New XXMI directory"), game);
+            assert_eq!(update_xxmi_options(Some(&enabled), &changed_root, game, false), original.map(String::from));
+            let updated = update_xxmi_options(Some(&enabled), &changed_root, game, true).unwrap();
+            assert!(updated.contains("New XXMI directory"));
+            assert_eq!(update_xxmi_options(Some(&updated), &changed_root, game, false), original.map(String::from));
+        }
+        assert_eq!(update_xxmi_options(Some("-fullscreen"), &options, game, false).as_deref(), Some("-fullscreen"));
+    }
+
+    #[test]
+    fn loads_old_settings_with_launch_defaults() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"modsDirs":{},"xxmiPath":null,"showNsfw":false,"autoCheckUpdates":true,"lastGame":null}"#,
+        ).unwrap();
+        assert!(settings.launch.is_empty());
+        assert_eq!(settings.visible_games, GameId::ALL);
+        assert_eq!(launch_config(&settings, GameId::Zzz).source, LaunchSource::Xxmi);
+        let config: LaunchConfig = serde_json::from_str(r#"{"steamAppId":42}"#).unwrap();
+        assert_eq!(config.source, LaunchSource::Xxmi);
+        assert_eq!(config.steam_app_id, Some(42));
+    }
 }

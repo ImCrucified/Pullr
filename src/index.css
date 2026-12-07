@@ -1,18 +1,24 @@
+@import "@fontsource-variable/onest";
+@import "@fontsource-variable/unbounded";
 @import "tailwindcss";
 
 @theme {
-  --color-bg: #0d1020;
-  --color-panel: #141831;
-  --color-panel-2: #1b2042;
-  --color-line: #262c55;
-  --color-muted: #8b91b8;
-  --color-text: #e7e9ff;
-  --color-accent: #8b7cf6;
-  --color-accent-2: #a99bff;
-  --color-ok: #34d399;
-  --color-warn: #fbbf24;
-  --color-danger: #f87171;
-  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  /* Ink-violet base, not neutral black: reads as "night UI" of a gacha client. */
+  --color-bg: #0f1020;
+  --color-panel: #161830;
+  --color-panel-2: #1e2140;
+  --color-line: #2a2e55;
+  --color-muted: #8f94bd;
+  --color-text: #ecedff;
+  /* Accent is re-themed per game at runtime (see lib/theme.ts). */
+  --color-accent: #9b8cff;
+  --color-accent-2: #b9adff;
+  --color-on-accent: #120f2a;
+  --color-ok: #3ddc97;
+  --color-warn: #f6c04a;
+  --color-danger: #ff6b7a;
+  --font-sans: "Onest Variable", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Unbounded Variable", "Onest Variable", sans-serif;
 }
 
 html, body, #root {
@@ -21,17 +27,43 @@ html, body, #root {
 
 body {
   margin: 0;
-  background: var(--color-bg);
+  background:
+    radial-gradient(1200px 600px at 85% -10%, color-mix(in oklab, var(--color-accent) 10%, transparent), transparent 70%),
+    var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
+  font-feature-settings: "ss01", "cv11";
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
 
+h1, h2, .font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+}
+
 input, textarea { user-select: text; }
 
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Chamfered corners — the one signature shape, borrowed from gacha game HUDs.
+   Used only on primary actions, the active nav item and game tiles. */
+.chamfer {
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+}
+.chamfer-lg {
+  clip-path: polygon(22px 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%, 0 22px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: #2a3060; border-radius: 8px; border: 2px solid var(--color-bg); }
+::-webkit-scrollbar-thumb { background: #2c3163; border-radius: 8px; border: 2px solid var(--color-bg); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 .gb-html img { max-width: 100%; border-radius: 8px; }

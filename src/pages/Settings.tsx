@@ -1,13 +1,190 @@
-﻿// Настройки — папки модов, XXMI Launcher и параметры магазина.
+﻿// Настройки — папки модов, XXMI Launcher и параметры каталога.
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Info } from "lucide-react";
+import { Copy, FolderOpen, Info } from "lucide-react";
 import { api } from "../api";
 import { useGames } from "../hooks";
-import { Badge, Button, Card, Input, PageHeader, Spinner, Switch } from "../components/ui";
+import { Badge, Button, Card, Input, PageHeader, Select, Spinner, Switch } from "../components/ui";
+import GameIcon from "../components/GameIcon";
 import { cn, errorText } from "../lib/utils";
-import type { GameId, GameInfo, Settings as SettingsType } from "../types";
+import type { GameId, GameInfo, LaunchConfig, Settings as SettingsType } from "../types";
+
+function LaunchCard({
+  game,
+  settings,
+  persist,
+}: {
+  game: GameInfo;
+  settings: SettingsType;
+  persist: (next: SettingsType) => Promise<void>;
+}) {
+  const qc = useQueryClient();
+  const infoQ = useQuery({ queryKey: ["launch-info", game.id], queryFn: () => api.detectLaunch(game.id) });
+  const info = infoQ.data;
+  const cfg: LaunchConfig = settings.launch?.[game.id] ?? { source: "xxmi" };
+  const [appIdDraft, setAppIdDraft] = useState<string | null>(null);
+  const [exeDraft, setExeDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+
+  async function update(patch: Partial<LaunchConfig>) {
+    await persist({ ...settings, launch: { ...(settings.launch ?? {}), [game.id]: { ...cfg, ...patch } } });
+    await qc.invalidateQueries({ queryKey: ["launch-info", game.id] });
+  }
+
+  function commitAppId() {
+    const raw = (appIdDraft ?? "").trim();
+    setAppIdDraft(null);
+    const n = raw ? Number(raw) : null;
+    if (n !== null && (!Number.isInteger(n) || n <= 0)) {
+      setMsg({ tone: "danger", text: "Steam App ID должен быть положительным числом" });
+      return;
+    }
+    if ((cfg.steamAppId ?? null) === n) return;
+    void update({ steamAppId: n });
+  }
+
+  function commitExe() {
+    const raw = (exeDraft ?? "").trim();
+    setExeDraft(null);
+    if ((cfg.gameExe ?? "") === raw) return;
+    void update({ gameExe: raw || null });
+  }
+
+  async function pickExe() {
+    try {
+      const picked = await open({ title: `Исполняемый файл ${game.name}`, filters: [{ name: "Программа", extensions: ["exe"] }] });
+      const path = Array.isArray(picked) ? picked[0] : picked;
+      if (path) {
+        setExeDraft(null);
+        await update({ gameExe: path });
+      }
+    } catch (e) {
+      setMsg({ tone: "danger", text: errorText(e) });
+    }
+  }
+
+  async function setOption(enabled: boolean) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api.setSteamXxmiOption(game.id, enabled);
+      setMsg({ tone: "ok", text: enabled ? "Параметр прописан в Steam" : "Параметр убран из Steam" });
+      await qc.invalidateQueries({ queryKey: ["launch-info", game.id] });
+    } catch (e) {
+      setMsg({ tone: "danger", text: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyOption() {
+    try {
+      await navigator.clipboard.writeText(info?.recommendedLaunchOptions ?? "");
+      setMsg({ tone: "ok", text: "Параметр скопирован" });
+    } catch (e) {
+      setMsg({ tone: "danger", text: errorText(e) });
+    }
+  }
+
+  return (
+    <div className="py-4 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center gap-3">
+        <GameIcon game={game.id} size={28} />
+        <span className="min-w-0 flex-1 text-sm font-medium">{game.name}</span>
+        <Select<"xxmi" | "steam">
+          value={cfg.source}
+          onChange={(v) => void update({ source: v })}
+          options={[
+            { value: "xxmi", label: "XXMI Launcher" },
+            { value: "steam", label: "Steam" },
+          ]}
+        />
+      </div>
+
+      {infoQ.isLoading ? (
+        <div className="py-4"><Spinner /></div>
+      ) : infoQ.isError ? (
+        <div className="mt-3 text-xs text-danger">{errorText(infoQ.error)}</div>
+      ) : info ? (
+        <div className="mt-3 space-y-1 rounded-lg border border-line bg-panel-2/50 p-3 text-xs">
+          <div className="flex gap-2">
+            <span className="w-40 shrink-0 text-muted">Steam</span>
+            <span className={info.steam ? "text-ok" : "text-muted"}>
+              {info.steam ? `найден, App ID ${info.steam.appId}` : "не найден"}
+            </span>
+          </div>
+          {info.steam && (
+            <div className="flex gap-2">
+              <span className="w-40 shrink-0 text-muted">Папка игры</span>
+              <span className="min-w-0 truncate font-mono" title={info.steam.installDir}>{info.steam.installDir}</span>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <span className="w-40 shrink-0 text-muted">Исполняемый файл</span>
+            <span className="min-w-0 truncate font-mono" title={info.gameExe ?? undefined}>{info.gameExe ?? "не найден"}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="w-40 shrink-0 text-muted">Steam запущен</span>
+            <span className={info.steamRunning ? "text-warn" : "text-text"}>{info.steamRunning ? "да" : "нет"}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="w-40 shrink-0 text-muted">Параметры запуска</span>
+            <span className="min-w-0 break-all font-mono">{info.launchOptions || "—"}</span>
+          </div>
+          <div className="flex gap-2">
+            <span className="w-40 shrink-0 text-muted">Параметр XXMI</span>
+            <span className={info.xxmiOptionRegistered ? "text-ok" : "text-muted"}>
+              {info.xxmiOptionRegistered ? "прописан" : "не прописан"}
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <label className="block text-xs text-muted">
+          Steam App ID
+          <Input
+            value={appIdDraft ?? (cfg.steamAppId != null ? String(cfg.steamAppId) : "")}
+            onChange={(e) => setAppIdDraft(e.target.value)}
+            onBlur={commitAppId}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+            placeholder={info?.steam ? String(info.steam.appId) + " (авто)" : "авто"}
+            className="mt-1 w-full"
+          />
+        </label>
+        <div className="text-xs text-muted">
+          Исполняемый файл игры
+          <div className="mt-1 flex gap-2">
+            <Input
+              value={exeDraft ?? cfg.gameExe ?? ""}
+              onChange={(e) => setExeDraft(e.target.value)}
+              onBlur={commitExe}
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+              placeholder="авто"
+              className="min-w-0 flex-1"
+            />
+            <Button onClick={() => void pickExe()}>Выбрать…</Button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button size="sm" loading={busy} onClick={() => void setOption(true)}>Прописать параметр XXMI в Steam</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setOption(false)}>Убрать</Button>
+        <Button size="sm" variant="secondary" disabled={!info} onClick={() => void copyOption()}>
+          <Copy className="size-3.5" /> Скопировать параметр
+        </Button>
+      </div>
+      <div className="mt-2 flex items-start gap-2 text-xs text-warn">
+        <Info className="mt-0.5 size-3.5 shrink-0" />
+        <span>Перед изменением параметров полностью закройте Steam — иначе он перезапишет файл настроек.</span>
+      </div>
+      {msg && <div className={cn("mt-2 text-xs", msg.tone === "ok" ? "text-ok" : "text-danger")}>{msg.text}</div>}
+    </div>
+  );
+}
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -45,6 +222,8 @@ export default function Settings() {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["settings"] }),
         qc.invalidateQueries({ queryKey: ["games"] }),
+        qc.invalidateQueries({ queryKey: ["game-status"] }),
+        qc.invalidateQueries({ queryKey: ["mods"] }),
       ]);
     } catch (e) {
       setErr(errorText(e));
@@ -61,7 +240,11 @@ export default function Settings() {
       if (!path) return;
       setBusyDir(game.id);
       await api.setModsDir(game.id, path);
-      await qc.invalidateQueries({ queryKey: ["games"] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["games"] }),
+        qc.invalidateQueries({ queryKey: ["game-status"] }),
+        qc.invalidateQueries({ queryKey: ["mods"] }),
+      ]);
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -74,7 +257,11 @@ export default function Settings() {
     setBusyDir(id);
     try {
       await api.setModsDir(id, null);
-      await qc.invalidateQueries({ queryKey: ["games"] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["games"] }),
+        qc.invalidateQueries({ queryKey: ["game-status"] }),
+        qc.invalidateQueries({ queryKey: ["mods"] }),
+      ]);
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -136,7 +323,7 @@ export default function Settings() {
     <div className="max-w-4xl">
       <PageHeader
         title="Настройки"
-        subtitle="Папки модов, XXMI Launcher и параметры магазина"
+        subtitle="Папки модов, XXMI Launcher и параметры каталога"
         actions={saving ? <span className="text-xs text-muted">Сохранение…</span> : undefined}
       />
 
@@ -210,6 +397,37 @@ export default function Settings() {
           )}
         </Section>
 
+        <Section title="Игры" hint="Какие игры показывать при выборе и в верхней панели.">
+          <div className="divide-y divide-line">
+            {games.map((game) => {
+              const visible = settings.visibleGames?.length ? settings.visibleGames : games.map((g) => g.id);
+              const on = visible.includes(game.id);
+              return (
+                <div key={game.id} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                  <GameIcon game={game.id} size={28} />
+                  <span className="flex-1 text-sm font-medium">{game.name}</span>
+                  <Switch
+                    checked={on}
+                    disabled={on && visible.length <= 1}
+                    onChange={(v) => {
+                      const next = v ? [...visible, game.id] : visible.filter((id) => id !== game.id);
+                      void persist({ ...settings, visibleGames: games.map((g) => g.id).filter((id) => next.includes(id)) });
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+
+        <Section title="Запуск" hint="Как запускать игру с модами: через XXMI Launcher или через Steam.">
+          <div className="divide-y divide-line">
+            {games.map((game) => (
+              <LaunchCard key={game.id} game={game} settings={settings} persist={persist} />
+            ))}
+          </div>
+        </Section>
+
         <Section
           title="XXMI Launcher"
           hint="Если лаунчер установлен в нестандартное место, укажите его папку."
@@ -236,7 +454,7 @@ export default function Settings() {
           </div>
         </Section>
 
-        <Section title="Магазин" hint="Параметры списка модов с GameBanana.">
+        <Section title="Каталог" hint="Параметры списка модов с GameBanana.">
           <div className="divide-y divide-line">
             <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
               <div>
@@ -271,7 +489,7 @@ export default function Settings() {
               <Info className="mt-0.5 size-4 shrink-0 text-accent-2" />
               <span>
                 Ссылки{" "}
-                <code className="rounded bg-bg px-1 py-0.5 font-mono text-xs text-text">gachamods://</code>{" "}
+                <code className="rounded bg-bg px-1 py-0.5 font-mono text-xs text-text">pullr://</code>{" "}
                 открываются в приложении — установка мода в один клик.
               </span>
             </div>

@@ -3,23 +3,26 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  ArrowLeft, CalendarClock, Check, ChevronLeft, ChevronRight, Download, ExternalLink,
+  ArrowLeft, CalendarClock, Check, Download, ExternalLink,
   FileText, Heart, Images, User,
 } from "lucide-react";
 import { api } from "../api";
-import { useGbDetail, useMods } from "../hooks";
-import { useGame } from "../store";
+import { useGameStatus, useGbDetail, useMods } from "../hooks";
+import { useApp, useGame } from "../store";
 import { Badge, Button, Empty, Modal, Spinner, Tabs } from "../components/ui";
-import { errorText, formatBytes, formatNumber, GAME_META, timeAgo } from "../lib/utils";
+import { cn, errorText, formatBytes, formatNumber, GAME_META, timeAgo } from "../lib/utils";
 import type { GbFile } from "../types";
 import NsfwImage from "../components/NsfwImage";
+import Lightbox from "../components/Lightbox";
+
+const THUMB_PX = { s: 130, m: 220, l: 340 } as const;
 
 type Tab = "desc" | "gallery" | "files" | "changes";
 
 function InfoCard({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="rounded-xl bg-panel border border-line p-3 min-w-0">
-      <div className="text-[11px] uppercase tracking-wide text-muted">{label}</div>
+      <div className="text-xs text-muted">{label}</div>
       <div className="mt-1 flex items-center gap-2 text-sm font-medium min-w-0">{children}</div>
     </div>
   );
@@ -29,10 +32,13 @@ function FileList({
   files,
   onInstall,
   installingId,
+  blocked,
 }: {
   files: GbFile[];
   onInstall: (fileId: number) => void;
   installingId: number | null;
+  /** tooltip text when installing is unavailable, else null */
+  blocked: string | null;
 }) {
   if (files.length === 0) return <Empty icon={<FileText />} title="Файлов нет" />;
   return (
@@ -53,16 +59,58 @@ function FileList({
               </span>
             </div>
           </div>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => onInstall(f.id)}
-            loading={installingId === f.id}
-            disabled={installingId !== null}
-          >
-            Установить
-          </Button>
+          <span title={blocked ?? undefined}>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => onInstall(f.id)}
+              loading={installingId === f.id}
+              disabled={installingId !== null || blocked !== null}
+            >
+              Установить
+            </Button>
+          </span>
         </div>
+      ))}
+    </div>
+  );
+}
+
+function FilePicker({
+  files, selected, onToggle, onAll, disabled,
+}: { files: GbFile[]; selected: Set<number>; onToggle: (id: number) => void; onAll: () => void; disabled: boolean }) {
+  return (
+    <div className="space-y-2">
+      <button type="button" onClick={onAll} disabled={disabled} className="text-xs text-accent-2 hover:underline cursor-pointer disabled:opacity-50">
+        {selected.size === files.length ? "Снять выбор" : "Выбрать все"}
+      </button>
+      {files.map((f) => (
+        <label
+          key={f.id}
+          className={cn(
+            "flex items-start gap-3 rounded-xl border p-3 cursor-pointer",
+            selected.has(f.id) ? "border-accent bg-accent/10" : "border-line bg-panel-2/60 hover:border-accent/60",
+          )}
+        >
+          <input
+            type="checkbox"
+            checked={selected.has(f.id)}
+            disabled={disabled}
+            onChange={() => onToggle(f.id)}
+            className="mt-1 size-4 accent-[var(--color-accent)]"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="font-medium text-sm break-all">{f.filename}</div>
+            {f.description && <div className="text-xs text-muted mt-0.5 break-words whitespace-pre-line">{f.description}</div>}
+            <div className="text-xs text-muted mt-1 flex flex-wrap items-center gap-3">
+              <span>{formatBytes(f.size)}</span>
+              <span>{timeAgo(f.dateAdded)}</span>
+              <span className="flex items-center gap-1">
+                <Download className="size-3.5" />{formatNumber(f.downloadCount)}
+              </span>
+            </div>
+          </div>
+        </label>
       ))}
     </div>
   );
@@ -78,11 +126,18 @@ export default function ModDetail() {
 
   const detail = useGbDetail(valid ? id : 0);
   const mods = useMods(game);
+  const { status, canInstall } = useGameStatus(game);
+  const blockedTip = canInstall ? null : status?.message ?? "Папка модов не найдена — установка недоступна";
+  const thumb = useApp((st) => st.galleryThumb);
+  const setThumb = useApp((st) => st.setGalleryThumb);
 
   const [tab, setTab] = useState<Tab>("desc");
   const [fileModal, setFileModal] = useState(false);
   const [galleryIndex, setGalleryIndex] = useState<number | null>(null);
   const [installingId, setInstallingId] = useState<number | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchErr, setBatchErr] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
 
   const install = useMutation({
@@ -95,6 +150,20 @@ export default function ModDetail() {
     },
     onSettled: () => setInstallingId(null),
   });
+
+  const installSelected = async () => {
+    setBatchBusy(true);
+    setBatchErr(null);
+    try {
+      for (const fid of selected) await install.mutateAsync(fid);
+      setFileModal(false);
+      navigate("/downloads");
+    } catch (e) {
+      setBatchErr(errorText(e));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const backButton = (
     <Button variant="ghost" onClick={() => navigate(-1)}>
@@ -140,7 +209,11 @@ export default function ModDetail() {
 
   const handleInstall = () => {
     if (d.files.length === 1) install.mutate(d.files[0].id);
-    else if (d.files.length > 1) setFileModal(true);
+    else if (d.files.length > 1) {
+      setSelected(new Set());
+      setBatchErr(null);
+      setFileModal(true);
+    }
   };
 
   return (
@@ -202,15 +275,17 @@ export default function ModDetail() {
       )}
 
       <div className="flex flex-wrap items-center gap-2 mt-4">
-        <Button
-          variant="primary"
-          onClick={handleInstall}
-          loading={installingId !== null}
-          disabled={d.files.length === 0}
-        >
-          <Download className="size-4" />
-          {installed ? "Переустановить" : "Установить"}
-        </Button>
+        <span title={blockedTip ?? undefined}>
+          <Button
+            variant="primary"
+            onClick={handleInstall}
+            loading={installingId !== null}
+            disabled={d.files.length === 0 || !canInstall}
+          >
+            <Download className="size-4" />
+            {installed ? "Переустановить" : "Установить"}
+          </Button>
+        </span>
         <Button variant="secondary" onClick={() => void openUrl(s.url)}>
           <ExternalLink className="size-4" /> Открыть на GameBanana
         </Button>
@@ -251,24 +326,48 @@ export default function ModDetail() {
 
           {tab === "gallery" &&
             (d.images.length > 0 ? (
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                {d.images.map((src, i) => (
-                  <div
-                    key={`${src}-${i}`}
-                    role="button"
-                    onClick={() => setGalleryIndex(i)}
-                    className="relative aspect-video overflow-hidden rounded-lg border border-line hover:border-accent transition-colors cursor-pointer"
-                  >
-                    <NsfwImage src={src} nsfw={s.nsfw} revealKey={s.id} alt={`Изображение ${i + 1}`} className="absolute inset-0" />
+              <div>
+                <div className="mb-3 flex items-center justify-end gap-2 text-xs text-muted">
+                  Размер миниатюр
+                  <div className="flex gap-0.5 rounded-lg border border-line bg-panel-2 p-0.5">
+                    {(["s", "m", "l"] as const).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setThumb(k)}
+                        aria-pressed={thumb === k}
+                        className={cn(
+                          "h-6 w-8 rounded-md text-xs font-medium cursor-pointer",
+                          thumb === k ? "bg-accent text-on-accent" : "text-muted hover:text-text",
+                        )}
+                      >
+                        {k.toUpperCase()}
+                      </button>
+                    ))}
                   </div>
-                ))}
+                </div>
+                <div
+                  className="grid gap-3"
+                  style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${THUMB_PX[thumb]}px, 1fr))` }}
+                >
+                  {d.images.map((src, i) => (
+                    <div
+                      key={`${src}-${i}`}
+                      role="button"
+                      onClick={() => setGalleryIndex(i)}
+                      className="relative aspect-video overflow-hidden rounded-lg border border-line hover:border-accent transition-colors cursor-pointer"
+                    >
+                      <NsfwImage src={src} nsfw={s.nsfw} revealKey={s.id} alt={`Изображение ${i + 1}`} className="absolute inset-0" />
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : (
               <Empty icon={<Images />} title="Галерея пуста" />
             ))}
 
           {tab === "files" && (
-            <FileList files={d.files} onInstall={(fid) => install.mutate(fid)} installingId={installingId} />
+            <FileList files={d.files} onInstall={(fid) => install.mutate(fid)} installingId={installingId} blocked={blockedTip} />
           )}
 
           {tab === "changes" &&
@@ -286,51 +385,40 @@ export default function ModDetail() {
 
       <Modal
         open={fileModal}
-        onClose={() => setFileModal(false)}
-        title="Выберите файл"
+        onClose={() => !batchBusy && setFileModal(false)}
+        title="Выберите файлы"
         footer={
-          <Button variant="ghost" onClick={() => setFileModal(false)} disabled={installingId !== null}>
-            Закрыть
-          </Button>
+          <>
+            <Button variant="ghost" onClick={() => setFileModal(false)} disabled={batchBusy}>
+              Закрыть
+            </Button>
+            <Button variant="primary" onClick={() => void installSelected()} loading={batchBusy} disabled={selected.size === 0 || !canInstall} title={blockedTip ?? undefined}>
+              Установить выбранные ({selected.size})
+            </Button>
+          </>
         }
       >
-        <FileList files={d.files} onInstall={(fid) => install.mutate(fid)} installingId={installingId} />
+        <FilePicker
+          files={d.files}
+          selected={selected}
+          disabled={batchBusy}
+          onToggle={(fid) =>
+            setSelected((prev) => {
+              const n = new Set(prev);
+              if (n.has(fid)) n.delete(fid); else n.add(fid);
+              return n;
+            })
+          }
+          onAll={() =>
+            setSelected((prev) => (prev.size === d.files.length ? new Set() : new Set(d.files.map((f) => f.id))))
+          }
+        />
+        {batchErr && <div className="mt-3 text-sm text-danger break-words">{batchErr}</div>}
       </Modal>
 
-      <Modal
-        open={galleryIndex !== null}
-        onClose={() => setGalleryIndex(null)}
-        title="Галерея"
-      >
-        {galleryIndex !== null && d.images[galleryIndex] && (
-          <div className="space-y-3">
-            <img
-              src={d.images[galleryIndex]}
-              alt={`Изображение ${galleryIndex + 1}`}
-              className="w-full rounded-lg"
-            />
-            {d.images.length > 1 && (
-              <div className="flex items-center justify-between gap-2">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setGalleryIndex((galleryIndex - 1 + d.images.length) % d.images.length)}
-                >
-                  <ChevronLeft className="size-4" /> Назад
-                </Button>
-                <span className="text-xs text-muted">{galleryIndex + 1} / {d.images.length}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setGalleryIndex((galleryIndex + 1) % d.images.length)}
-                >
-                  Далее <ChevronRight className="size-4" />
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
+      {galleryIndex !== null && d.images[galleryIndex] && (
+        <Lightbox images={d.images} index={galleryIndex} onIndex={setGalleryIndex} onClose={() => setGalleryIndex(null)} />
+      )}
     </div>
   );
 }

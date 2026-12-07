@@ -226,7 +226,7 @@ export default function Profiles() {
       >
         <div className="space-y-4">
           <div>
-            <label className="mb-1.5 block text-[11px] uppercase tracking-wide text-muted" htmlFor="profile-name">
+            <label className="mb-1.5 block text-xs text-muted" htmlFor="profile-name">
               Название
             </label>
             <Input

@@ -15,6 +15,15 @@ export interface GameInfo {
   enabledCount: number;
 }
 
+export interface GameStatus {
+  modsDir: string | null;
+  modsDirExists: boolean;
+  importerEnabled: boolean;
+  canInstall: boolean;
+  canLaunch: boolean;
+  message: string | null;
+}
+
 export interface InstalledMod {
   id: string;
   folder: string;
@@ -142,6 +151,53 @@ export interface Settings {
   showNsfw: boolean;
   autoCheckUpdates: boolean;
   lastGame: GameId | null;
+  launch?: Record<string, LaunchConfig>;
+  visibleGames?: GameId[];
+}
+
+export interface LaunchConfig {
+  source: "xxmi" | "steam";
+  steamAppId?: number | null;
+  gameExe?: string | null;
+}
+
+export interface SteamGame {
+  appId: number;
+  installDir: string;
+  exe: string | null;
+}
+
+export interface LaunchInfo {
+  steam: SteamGame | null;
+  steamRunning: boolean;
+  launchOptions: string | null;
+  xxmiOptionRegistered: boolean;
+  gameExe: string | null;
+  recommendedLaunchOptions: string;
+}
+
+export interface KeySite {
+  iniPath: string;
+  section: string;
+  line: number;
+  field: string;
+  raw: string;
+  normalized: string;
+}
+
+export interface AutoLinkReport {
+  linked: { modId: string; gbId: number; name: string }[];
+  suggestions: {
+    modId: string;
+    candidates: { gbId: number; name: string; author: string | null; thumbnailUrl: string | null; categoryName: string | null }[];
+  }[];
 }
 
 export type GbSort = "new" | "updated" | "popular" | "likes";
+
+export interface Portrait {
+  key: string;
+  name: string;
+  url: string;
+  aliases: string[];
+}

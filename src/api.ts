@@ -2,17 +2,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  Conflict, DownloadTask, GameId, GameInfo, GbCharacter, GbModDetail, GbPage, GbSort,
-  ImportCandidate, InstalledMod, Profile, Settings, UpdateInfo,
+  AutoLinkReport, Conflict, DownloadTask, GameId, GameInfo, GbCharacter, GameStatus, GbModDetail, GbPage, GbSort,
+  ImportCandidate, InstalledMod, KeySite, LaunchInfo, Portrait, Profile, Settings, UpdateInfo,
 } from "./types";
 
 export const api = {
   // games
+  gameStatus: (game: GameId) => invoke<GameStatus>("game_status", { game }),
   listGames: () => invoke<GameInfo[]>("list_games"),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   setModsDir: (game: GameId, path: string | null) => invoke<void>("set_mods_dir", { game, path }),
-  launchGame: (game: GameId) => invoke<void>("launch_game", { game }),
+  launchGame: (game: GameId, modded = true) => invoke<void>("launch_game", { game, modded }),
+  detectLaunch: (game: GameId) => invoke<LaunchInfo>("detect_launch", { game }),
+  setSteamXxmiOption: (game: GameId, enabled: boolean) => invoke<void>("set_steam_xxmi_option", { game, enabled }),
 
   // library
   listMods: (game: GameId) => invoke<InstalledMod[]>("list_mods", { game }),
@@ -50,7 +53,13 @@ export const api = {
   updateMod: (game: GameId, modId: string) => invoke<string>("update_mod", { game, modId }),
 
   // conflicts
-  scanConflicts: (game: GameId) => invoke<Conflict[]>("scan_conflicts", { game }),
+  scanConflicts: (game: GameId, characters?: Record<string, string>) =>
+    invoke<Conflict[]>("scan_conflicts", { game, characters: characters ?? null }),
+  conflictKeySites: (game: GameId, modId: string) => invoke<KeySite[]>("conflict_key_sites", { game, modId }),
+  rebindKey: (game: GameId, modId: string, iniPath: string, line: number, newValue: string) =>
+    invoke<void>("rebind_key", { game, modId, iniPath, line, newValue }),
+  autoLink: (game: GameId, force: boolean) => invoke<AutoLinkReport>("auto_link", { game, force }),
+  characterPortraits: (game: GameId) => invoke<Portrait[]>("character_portraits", { game }),
   ignoreConflict: (game: GameId, conflictId: string, ignored: boolean) =>
     invoke<void>("ignore_conflict", { game, conflictId, ignored }),
 };

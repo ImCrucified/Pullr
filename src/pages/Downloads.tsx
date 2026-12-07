@@ -111,10 +111,10 @@ export default function Downloads() {
         <Empty
           icon={<Download />}
           title="Загрузок пока нет"
-          hint="Установите мод из магазина — он появится здесь."
+          hint="Установите мод из каталога — он появится здесь."
           action={
             <Button variant="primary" onClick={() => navigate("/store")}>
-              Открыть магазин
+              Открыть каталог
             </Button>
           }
         />

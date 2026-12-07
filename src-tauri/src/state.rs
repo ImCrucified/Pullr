@@ -22,7 +22,7 @@ impl AppState {
             .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
             .unwrap_or_default();
         let http = reqwest::Client::builder()
-            .user_agent("GachaMods/0.1 (+mod manager)")
+            .user_agent("Pullr/0.1 (+mod manager)")
             .timeout(std::time::Duration::from_secs(60))
             .build()?;
         Ok(Self {

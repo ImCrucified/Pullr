@@ -2,7 +2,7 @@
 Read docs/AGENTS-COMMON.md and docs/AGENTS-FRONTEND.md first. Files: src/pages/GameSelect.tsx, src/pages/Dashboard.tsx, src/pages/Profiles.tsx, src/pages/Settings.tsx.
 
 ## GameSelect.tsx — route "/" (rendered WITHOUT the sidebar layout, full screen)
-- Full-height centered screen, title "GachaMods" + subtitle "Выберите игру".
+- Full-height centered screen, title "Pullr" + subtitle "Выберите игру".
 - 4 large tiles in a row (2×2 on narrow): data from `useGames()`; style each with
   `GAME_META[id].gradient` (bg-gradient-to-br) and accent color border on hover; big short name
   (ZZZ / HSR / Genshin / Endfield), full name, importer badge (ZZMI...), stats "Модов: N · включено K".

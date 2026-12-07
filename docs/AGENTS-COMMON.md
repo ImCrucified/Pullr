@@ -1,4 +1,4 @@
-# GachaMods — common rules for all agents
+# Pullr — common rules for all agents
 
 Desktop mod manager (Tauri 2 + React/TS) for ZZZ / Honkai Star Rail / Genshin / Arknights Endfield.
 It works ON TOP of XXMI Launcher: mods are folders inside `%APPDATA%\XXMI Launcher\<IMPORTER>\Mods`

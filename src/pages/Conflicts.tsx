@@ -1,13 +1,15 @@
 ﻿// Конфликты — моды, заменяющие одни и те же ресурсы.
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ChevronDown, ChevronRight, Copy, Info, Keyboard, Layers, RefreshCw } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Copy, Info, Keyboard, Layers, RefreshCw, Wrench } from "lucide-react";
 import { api } from "../api";
 import { useConflicts, useMods } from "../hooks";
+import RebindModal from "../components/RebindModal";
 import { useGame } from "../store";
 import { Badge, Button, Card, Empty, PageHeader, Spinner, Tabs } from "../components/ui";
 import { errorText, fileUrl } from "../lib/utils";
 import type { Conflict, ConflictKind, InstalledMod } from "../types";
+import { characterLabel } from "../lib/characters";
 
 type TabKey = "active" | "hidden";
 
@@ -23,12 +25,14 @@ function ConflictCard({
   hidden,
   onIgnore,
   onDisable,
+  onRebind,
 }: {
   conflict: Conflict;
   modMap: Map<string, InstalledMod>;
   hidden: boolean;
   onIgnore: (ignored: boolean) => void;
   onDisable: (modId: string) => void;
+  onRebind: (modId: string) => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const kind = KIND_META[conflict.kind] ?? KIND_META.hash;
@@ -77,10 +81,15 @@ function ConflictCard({
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm" title={mod?.name ?? modId}>{mod?.name ?? modId}</div>
                 <div className="truncate text-xs text-muted">
-                  {mod?.character ?? "Без персонажа"}
+                  {characterLabel(mod?.character) ?? "Без персонажа"}
                   {mod?.author ? ` · ${mod.author}` : ""}
                 </div>
               </div>
+              {conflict.kind === "keyBinding" && mod && (
+                <Button size="sm" variant="secondary" onClick={() => onRebind(modId)}>
+                  <Wrench className="size-3.5" /> Перебиндить
+                </Button>
+              )}
               <Button
                 size="sm"
                 disabled={!mod?.enabled}
@@ -126,8 +135,9 @@ function ConflictCard({
 export default function Conflicts() {
   const game = useGame();
   const qc = useQueryClient();
-  const conflictsQ = useConflicts(game);
   const modsQ = useMods(game);
+  const conflictsQ = useConflicts(game);
+  const [rebind, setRebind] = useState<InstalledMod | null>(null);
 
   const [tab, setTab] = useState<TabKey>("active");
   const [scanBusy, setScanBusy] = useState(false);
@@ -237,10 +247,17 @@ export default function Conflicts() {
               hidden={tab === "hidden"}
               onIgnore={(ignored) => void setIgnored(c, ignored)}
               onDisable={(modId) => void disableMod(modId)}
+              onRebind={(modId) => setRebind(modMap.get(modId) ?? null)}
             />
           ))}
         </div>
       )}
+      <RebindModal
+        game={game}
+        mod={rebind}
+        siblings={rebind ? (modsQ.data ?? []) : []}
+        onClose={() => setRebind(null)}
+      />
     </div>
   );
 }
