@@ -38,22 +38,49 @@ export function keyEventToMigoto(e: KeyboardEvent): string | null {
   return mods.length ? `${mods.join(" ")} ${name}` : `no_modifiers ${name}`;
 }
 
-const PUNCT_VK: Record<string, string> = {
-  ";": "vk_oem_1", "/": "vk_oem_2", "`": "vk_oem_3", "[": "vk_oem_4", "\\": "vk_oem_5", "]": "vk_oem_6",
-  "'": "vk_oem_7", "=": "vk_oem_plus", "-": "vk_oem_minus", ",": "vk_oem_comma", ".": "vk_oem_period",
+const PUNCT_KEY: Record<string, string> = {
+  ";": "oem_1", "/": "oem_2", "`": "oem_3", "[": "oem_4", "\\": "oem_5", "]": "oem_6",
+  "'": "oem_7", "=": "oem_plus", "-": "oem_minus", ",": "oem_comma", ".": "oem_period",
+};
+const MODS = ["ctrl", "alt", "shift"];
+const MOD_ALIAS: Record<string, string> = {
+  control: "ctrl", lcontrol: "ctrl", rcontrol: "ctrl", menu: "alt", lmenu: "alt", rmenu: "alt", lshift: "shift", rshift: "shift",
 };
 
-/** Same comparable form as the backend's `normalize_key`. */
-export function normKey(raw: string): string {
-  const mods: string[] = [];
+/** 3DMigoto takes key names with and without the VK_ prefix: "F1" == "VK_F1". */
+function canonKey(token: string): string {
+  const name = token.startsWith("vk_") ? token.slice(3) : token;
+  return PUNCT_KEY[name] ?? MOD_ALIAS[name] ?? name;
+}
+
+/** Mirror of the backend's `KeyBind`: modifiers that must be held, ones that must not, the key. */
+interface Bind { held: Set<string>; excluded: Set<string>; key: string }
+
+function parseBind(raw: string): Bind {
+  const held = new Set<string>();
+  const excluded = new Set<string>();
   const keys: string[] = [];
   for (const t of raw.toLowerCase().split(/\s+/).filter(Boolean)) {
-    if (/^no_(modifiers|ctrl|alt|shift)$/.test(t)) continue;
-    if (t === "ctrl" || t === "alt" || t === "shift") { if (!mods.includes(t)) mods.push(t); continue; }
-    keys.push(PUNCT_VK[t] ?? (/^vk_[lr]?control$/.test(t) ? "ctrl" : t));
+    if (t === "no_modifiers") MODS.forEach((m) => excluded.add(m));
+    else if (t.startsWith("no_")) { const m = canonKey(t.slice(3)); if (MODS.includes(m)) excluded.add(m); }
+    else { const k = canonKey(t); if (MODS.includes(k)) held.add(k); else keys.push(k); }
   }
-  mods.sort((a, b) => ["ctrl", "alt", "shift"].indexOf(a) - ["ctrl", "alt", "shift"].indexOf(b));
-  return [...mods, ...keys].join(" ");
+  // "no_ctrl ctrl x" can never fire as written: read it as "ctrl x"
+  for (const m of held) excluded.delete(m);
+  return { held, excluded, key: keys.join(" ") };
+}
+
+/**
+ * Can one key press fire both bindings? Modifiers a binding does not mention are not checked by
+ * 3DMigoto: "1" fires on Ctrl+1 too, "no_ctrl 1" does not. Same rule as the backend.
+ */
+export function keysOverlap(a: string, b: string): boolean {
+  const x = parseBind(a);
+  const y = parseBind(b);
+  if (x.key !== y.key || (x.held.size === 0 && !x.key)) return false;
+  const fires = (bind: Bind, chord: Set<string>) =>
+    [...bind.held].every((m) => chord.has(m)) && ![...bind.excluded].some((m) => chord.has(m));
+  return [x.held, y.held].some((chord) => fires(x, chord) && fires(y, chord));
 }
 
 const VK_NAMES: Record<string, string> = {
@@ -198,13 +225,12 @@ export default function RebindModal({
     setWarn(null);
     if (!newValue || !mod) return;
     let dead = false;
-    const want = normKey(newValue);
-    const own = (sitesQ.data ?? []).filter((x) => siteId(x) !== editing?.id && !x.disabled && normKey(x.raw) === want);
+    const own = (sitesQ.data ?? []).filter((x) => siteId(x) !== editing?.id && !x.disabled && keysOverlap(x.raw, newValue));
     const others = siblings.filter((m) => m.id !== mod.id && m.enabled && m.keyCount > 0);
     Promise.all(others.map((m) => api.conflictKeySites(game, m.id).then((s) => [m, s] as const).catch(() => [m, [] as KeySite[]] as const)))
       .then((res) => {
         if (dead) return;
-        const hit = res.filter(([, s]) => s.some((x) => !x.disabled && normKey(x.raw) === want)).map(([m]) => m.name);
+        const hit = res.filter(([, s]) => s.some((x) => !x.disabled && keysOverlap(x.raw, newValue))).map(([m]) => m.name);
         const where = [
           ...(own.length ? [`в этом же моде (${own.map(sectionLabel).join(", ")})`] : []),
           ...hit,

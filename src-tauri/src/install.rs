@@ -2,8 +2,8 @@
 use crate::gamebanana;
 use crate::games::require_mods_dir;
 use crate::library::{
-    emit_mods_changed, find_mod_path, is_disabled_name, read_meta, scan_mods, strip_disabled,
-    write_meta, write_updated_meta, META_FILE,
+    emit_mods_changed, find_mod_path, is_disabled_name, is_staging, read_meta, scan_mods,
+    strip_disabled, write_meta, write_updated_meta, META_FILE, STAGING_PREFIX,
 };
 use crate::models::{
     err, CmdResult, DownloadStatus, DownloadTask, GameId, GbFile, GbModDetail, ModMeta, UpdateInfo,
@@ -376,8 +376,10 @@ fn install_named_archive(
     let _guard = INSTALL_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    remove_stale_staging(mods_dir);
     let staging = tempfile::Builder::new()
-        .prefix("DISABLED_Pullr-")
+        .prefix(STAGING_PREFIX)
+        .rand_bytes(6)
         .tempdir_in(mods_dir)
         .map_err(err)?;
     for (index, root) in roots.iter().enumerate() {
@@ -392,15 +394,16 @@ fn install_named_archive(
             .map_err(|e| format!("Не удалось записать метаданные мода: {e}"))?;
     }
 
+    let mut targets = update_targets(mods_dir, replace, &names);
     let mut ids = Vec::new();
     for (index, name) in names.into_iter().enumerate() {
         let source = staging.path().join(index.to_string());
-        let (target, replacing) = match replace.filter(|_| index == 0) {
-            Some(path) if path.is_dir() => (path.to_path_buf(), true),
+        let (target, replacing) = match targets[index].take() {
+            Some(path) if path.is_dir() => (path, true),
             Some(path) => return Err(format!("Папка обновляемого мода пропала: {}", path.display())),
             None => destination(mods_dir, &name, &meta, filename, &ids)?,
         };
-        let backup = staging.path().join("previous");
+        let backup = staging.path().join(format!("previous-{index}"));
         if replacing {
             fs::rename(&target, &backup)
                 .map_err(|e| format!("Не удалось переместить старую версию мода: {e}"))?;
@@ -431,6 +434,66 @@ fn install_named_archive(
         ));
     }
     Ok(ids)
+}
+
+/// Working folders of installs that were killed midway (the lock is held, so none is in use).
+/// A recovery copy with the previous version inside is not one of them: it stays.
+fn remove_stale_staging(mods_dir: &Path) {
+    let Ok(entries) = fs::read_dir(mods_dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() && is_staging(&path) {
+            if let Err(error) = trash::delete(&path) {
+                log::warn!("Не удалось убрать временную папку {}: {error}", path.display());
+            }
+        }
+    }
+}
+
+/// Folders an update replaces, one slot per mod root of the new archive (`None`: a new folder).
+/// One GameBanana file can hold several mod folders; updating one of them updates the others
+/// installed from the same file too, matched by folder name, instead of installing them again next
+/// to the old ones. The folder the update was started from takes the first root left unmatched.
+fn update_targets(mods_dir: &Path, replace: Option<&Path>, names: &[String]) -> Vec<Option<PathBuf>> {
+    let mut targets = vec![None; names.len()];
+    let Some(replace) = replace else {
+        return targets;
+    };
+    let folder_name = |path: &Path| strip_disabled(&path.file_name().unwrap_or_default().to_string_lossy()).to_lowercase();
+    let previous = read_meta(replace);
+    let siblings: Vec<PathBuf> = match (previous.gb_id, previous.gb_file_id) {
+        (Some(gb_id), Some(file_id)) if names.len() > 1 => fs::read_dir(mods_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir() && path != replace)
+            .filter(|path| {
+                let meta = read_meta(path);
+                meta.gb_id == Some(gb_id) && meta.gb_file_id == Some(file_id)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut used = vec![false; siblings.len()];
+    let mut replace_used = false;
+    for (slot, name) in targets.iter_mut().zip(names) {
+        let name = name.to_lowercase();
+        if !replace_used && folder_name(replace) == name {
+            replace_used = true;
+            *slot = Some(replace.to_path_buf());
+        } else if let Some(index) = (0..siblings.len()).find(|&i| !used[i] && folder_name(&siblings[i]) == name) {
+            used[index] = true;
+            *slot = Some(siblings[index].clone());
+        }
+    }
+    if !replace_used {
+        if let Some(slot) = targets.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(replace.to_path_buf());
+        }
+    }
+    targets
 }
 
 fn update_task(app: &AppHandle, id: &str, update: impl FnOnce(&mut DownloadTask)) {
@@ -769,15 +832,12 @@ pub fn clear_downloads(state: State<'_, AppState>) {
     order.retain(|id| tasks.contains_key(id));
 }
 
-/// Newest upload among the mod's files: editing the description or the gallery changes
-/// `date_modified` too, but only a new file is a new version.
-fn latest_upload(detail: &GbModDetail) -> i64 {
-    detail
-        .files
-        .iter()
-        .map(|file| file.date_added)
-        .max()
-        .unwrap_or(detail.summary.date_modified)
+/// Upload date of the file an update would install (see [`update_file`]). Editing the
+/// description or the gallery changes `date_modified` too, but only a new file is a new version,
+/// and a new upload of *another* file of the mod (a variant, an add-on) is not this file's update.
+fn latest_upload(detail: &GbModDetail, installed_id: Option<u64>, installed_name: Option<&str>) -> i64 {
+    update_file(detail, installed_id, installed_name)
+        .map_or(detail.summary.date_modified, |file| file.date_added)
 }
 
 /// Grace period between the stored install date and an upload, in seconds.
@@ -828,7 +888,7 @@ pub async fn check_updates(state: State<'_, AppState>, game: GameId) -> CmdResul
         let Some(Ok(detail)) = details.get(&gb_id) else {
             continue; // deleted / hidden on GameBanana or offline: keep the previous state
         };
-        let remote_date = latest_upload(detail);
+        let remote_date = latest_upload(detail, installed.gb_file_id, installed.gb_file_name.as_deref());
         state.db().execute(
             "INSERT INTO update_state (game, mod_id, gb_id, remote_date, checked_at)
              VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(game, mod_id) DO UPDATE SET
@@ -1144,8 +1204,13 @@ mod tests {
         assert!(!is_newer(950, Some(900)));
         assert!(!is_newer(1_000, None));
         let detail = detail_with(vec![gb_file(1, "a.zip", 100), gb_file(2, "b.zip", 300)]);
-        assert_eq!(latest_upload(&detail), 300);
-        assert_eq!(latest_upload(&detail_with(Vec::new())), 500);
+        // Not linked to a file: the newest upload.
+        assert_eq!(latest_upload(&detail, None, None), 300);
+        // A newer upload of the other file is not an update of file 1.
+        assert_eq!(latest_upload(&detail, Some(1), None), 100);
+        let versions = detail_with(vec![gb_file(1, "skin_v1_aaaaa.zip", 100), gb_file(2, "skin_v2_bbbbb.zip", 300)]);
+        assert_eq!(latest_upload(&versions, Some(1), None), 300);
+        assert_eq!(latest_upload(&detail_with(Vec::new()), None, None), 500);
     }
 
     #[test]
@@ -1165,6 +1230,50 @@ mod tests {
         assert!(!installed.join("old.ini").exists());
         assert_eq!(read_meta(&installed).gb_file_id, Some(2));
         assert_eq!(fs::read_dir(&mods).unwrap().count(), 1, "no second copy next to the old one");
+    }
+
+    #[test]
+    fn update_of_a_multi_folder_archive_replaces_every_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("new.zip");
+        let mods = temp.path().join("mods");
+        let old = ModMeta { gb_id: Some(7), gb_file_id: Some(1), ..Default::default() };
+        for folder in ["Ellen", "DISABLED_Lycaon"] {
+            let path = mods.join(folder);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("old.ini"), b"old").unwrap();
+            write_meta(&path, &old).unwrap();
+        }
+        zip_fixture(&archive, &[("Ellen/new.ini", b"new"), ("Lycaon/new.ini", b"new")]);
+        let meta = ModMeta { gb_id: Some(7), gb_file_id: Some(2), ..Default::default() };
+        // The update is started from the second folder: both are replaced in place.
+        let started = mods.join("DISABLED_Lycaon");
+        let mut ids = install_named_archive(&archive, &mods, meta, temp.path(), "new.zip", Some(&started)).unwrap();
+        ids.sort();
+        assert_eq!(ids, ["Ellen", "Lycaon"]);
+        assert_eq!(fs::read_dir(&mods).unwrap().count(), 2, "no copies next to the old folders");
+        for folder in ["Ellen", "DISABLED_Lycaon"] {
+            let path = mods.join(folder);
+            assert!(path.join("new.ini").is_file() && !path.join("old.ini").exists(), "{folder}");
+            assert_eq!(read_meta(&path).gb_file_id, Some(2));
+        }
+    }
+
+    #[test]
+    fn leftovers_of_a_killed_install_are_hidden_and_cleaned_up() {
+        let temp = tempfile::tempdir().unwrap();
+        let mods = temp.path().join("Mods");
+        let leftover = mods.join("DISABLED_Pullr-a1B2c3");
+        let recovery = mods.join("DISABLED_Pullr-d4E5f6");
+        fs::create_dir_all(leftover.join("0")).unwrap();
+        fs::create_dir_all(recovery.join("previous-0")).unwrap();
+        fs::create_dir_all(mods.join("Skin")).unwrap();
+        let folders: Vec<_> = scan_mods(&mods).into_iter().map(|m| m.folder).collect();
+        assert!(folders.contains(&"Skin".to_owned()) && !folders.iter().any(|f| f.contains("a1B2c3")));
+        assert!(folders.iter().any(|f| f.contains("d4E5f6")), "a recovery copy stays visible");
+        remove_stale_staging(&mods);
+        assert!(!leftover.exists());
+        assert!(recovery.join("previous-0").is_dir());
     }
 
     #[test]

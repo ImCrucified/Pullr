@@ -7,7 +7,7 @@ import { api } from "../api";
 import { Badge, Button, Modal, Switch } from "./ui";
 import { ModPreview } from "./ModCard";
 import { cn, formatBytes, timeAgo } from "../lib/utils";
-import { variantLabel, type ModGroup } from "../lib/modGroups";
+import { distinctLabel, variantLabel, type ModGroup } from "../lib/modGroups";
 import type { InstalledMod } from "../types";
 
 function RowBtn({ title, onClick, danger, children }: { title: string; onClick: () => void; danger?: boolean; children: React.ReactNode }) {
@@ -112,7 +112,7 @@ export default function ModVariantsModal({
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-sm font-semibold" title={m.folder}>{variantLabel(m, files.names)}</span>
+                    <span className="truncate text-sm font-semibold" title={m.folder}>{distinctLabel(m, group?.mods ?? [], files.names)}</span>
                     {isOlder(m) && (
                       <span title="Установлена и более новая загрузка этого файла: старую можно удалить">
                         <Badge>Старая версия</Badge>

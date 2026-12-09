@@ -67,6 +67,18 @@ pub(crate) fn save_active_enabled_mods(
     Ok(())
 }
 
+/// Mods switched outside the app (Explorer, another tool) since the last save belong to the
+/// profile being left: store them, or switching back would silently undo them.
+fn save_leaving_profile(db: &Connection, game: GameId, mods_dir: &Path, target_id: &str) -> CmdResult<()> {
+    let enabled = serde_json::to_string(&enabled_mod_ids(mods_dir)?).map_err(err)?;
+    db.execute(
+        "UPDATE profiles SET enabled_mods = ?1 WHERE game = ?2 AND active = 1 AND id <> ?3",
+        params![enabled, game.as_str(), target_id],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_profiles(state: State<'_, AppState>, game: GameId) -> CmdResult<Vec<Profile>> {
     let db = state.db();
@@ -140,6 +152,7 @@ pub fn switch_profile(
 ) -> CmdResult<Profile> {
     let mods_dir = require_mods_dir(&state, game)?;
     let mut db = state.db();
+    save_leaving_profile(&db, game, &mods_dir, &profile_id)?;
     let tx = db.transaction().map_err(err)?;
     let row = tx
         .query_row(
@@ -239,4 +252,36 @@ pub fn delete_profile(
         )
         .map_err(err)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_profile_being_left_keeps_changes_made_outside_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods_dir = dir.path().join("Mods");
+        fs::create_dir_all(mods_dir.join("Foo")).unwrap();
+        fs::create_dir(mods_dir.join("DISABLED_Bar")).unwrap();
+        let db = crate::db::open(&dir.path().join("profiles.db")).unwrap();
+        db.execute_batch(
+            "INSERT INTO profiles VALUES
+             ('current', 'zzz', 'Current', '[\"Bar\"]', 1, 0),
+             ('target', 'zzz', 'Target', '[]', 0, 0);",
+        )
+        .unwrap();
+        // Bar was switched off and Foo on in Explorer.
+        save_leaving_profile(&db, GameId::Zzz, &mods_dir, "target").unwrap();
+        let stored = |id: &str| -> String {
+            db.query_row("SELECT enabled_mods FROM profiles WHERE id = ?1", [id], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(stored("current"), r#"["Foo"]"#);
+        assert_eq!(stored("target"), "[]");
+        // Re-applying the active profile restores it instead of overwriting it.
+        db.execute("UPDATE profiles SET enabled_mods = '[\"Bar\"]' WHERE id = 'current'", []).unwrap();
+        save_leaving_profile(&db, GameId::Zzz, &mods_dir, "current").unwrap();
+        assert_eq!(stored("current"), r#"["Bar"]"#);
+    }
 }

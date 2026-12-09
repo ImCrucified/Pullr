@@ -9,7 +9,7 @@
 //!       "list": [ { "id": "char-123", "seq_id": "123", "banner": "special|standard|beginner|weapon",
 //!                   "pool_type": "...", "pool_id": "...", "item_id": "...", "name": "...",
 //!                   "item_type": "Character|Weapon", "rank": 6, "time": "YYYY-MM-DD HH:MM:SS (UTC+8)",
-//!                   "free": false } ] } ] }
+//!                   "free": false, "pool_name": "banner name, optional" } ] } ] }
 //!   ```
 
 use super::{AccountMeta, Record};
@@ -224,6 +224,7 @@ pub fn export_endfield(accounts: &[ExportAccount]) -> Value {
                         "rank": r.rank,
                         "time": r.time,
                         "free": r.free,
+                        "pool_name": pool_name(r),
                     })
                 })
                 .collect();
@@ -241,6 +242,12 @@ pub fn export_endfield(accounts: &[ExportAccount]) -> Value {
         },
         "accounts": accs
     })
+}
+
+/// Banner name of an Endfield record (`poolName` of the API record), shown on the banner card.
+fn pool_name(r: &Record) -> Option<String> {
+    let raw: Value = serde_json::from_str(r.raw.as_deref()?).ok()?;
+    raw["poolName"].as_str().filter(|name| !name.is_empty()).map(String::from)
 }
 
 fn parse_endfield(v: &Value) -> Result<Vec<ParsedAccount>, String> {
@@ -265,7 +272,8 @@ fn parse_endfield(v: &Value) -> Result<Vec<ParsedAccount>, String> {
                             rank: i["rank"].as_u64().unwrap_or(4) as u8,
                             time: s(i, "time")?,
                             free: i["free"].as_bool().unwrap_or(false),
-                            raw: None,
+                            // the banner name is read from the API record; keep it in the same shape
+                            raw: s(i, "pool_name").map(|name| json!({ "poolName": name }).to_string()),
                         })
                     })
                     .collect()
@@ -371,6 +379,12 @@ mod tests {
         let v = export_endfield(&[ExportAccount { uid: "server-3".into(), meta: AccountMeta::default(), records: vec![r.clone()] }]);
         let p = parse_any(&serde_json::to_string(&v).unwrap(), GameId::Endfield).unwrap();
         assert_eq!(p[0].game, GameId::Endfield);
-        assert_eq!(p[0].records, vec![r]);
+        assert_eq!(p[0].records, vec![r.clone()]);
+
+        // The banner name survives the round trip (the rest of the raw API record is not kept).
+        let named = Record { raw: Some(r#"{"poolName":"Огонь и сталь","seqId":"120"}"#.into()), ..r };
+        let v = export_endfield(&[ExportAccount { uid: "server-3".into(), meta: AccountMeta::default(), records: vec![named.clone()] }]);
+        let p = parse_any(&serde_json::to_string(&v).unwrap(), GameId::Endfield).unwrap();
+        assert_eq!(pool_name(&p[0].records[0]).as_deref(), Some("Огонь и сталь"));
     }
 }

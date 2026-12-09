@@ -188,6 +188,45 @@ pub fn max_ord(conn: &Connection, game: GameId, uid: &str, banner: &str, pool: O
     .flatten()
 }
 
+/// Time and item of a stored record.
+pub fn stored_record(conn: &Connection, game: GameId, uid: &str, id: &str) -> Option<(String, String)> {
+    conn.query_row(
+        "SELECT time, name FROM gacha_records WHERE game = ?1 AND uid = ?2 AND id = ?3",
+        params![game.as_str(), uid, id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// `base` and `base-2`, `base-3`…: accounts made for links that name no account (oldest first).
+fn is_numbered(uid: &str, base: &str) -> bool {
+    uid == base
+        || uid
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn server_accounts(conn: &Connection, game: GameId, base: &str) -> Vec<String> {
+    let Ok(mut stmt) = conn.prepare("SELECT uid FROM gacha_accounts WHERE game = ?1 ORDER BY created_at, uid") else {
+        return Vec::new();
+    };
+    stmt.query_map([game.as_str()], |r| r.get::<_, String>(0))
+        .map(|rows| rows.flatten().filter(|uid| is_numbered(uid, base)).collect())
+        .unwrap_or_default()
+}
+
+/// First unused id of `base`, `base-2`, `base-3`…
+pub fn free_account_id(conn: &Connection, game: GameId, base: &str) -> String {
+    let taken = server_accounts(conn, game, base);
+    std::iter::once(base.to_owned())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|uid| !taken.contains(uid))
+        .expect("an unused id")
+}
+
 fn count_records(conn: &Connection, game: GameId, uid: &str) -> i64 {
     conn.query_row(
         "SELECT COUNT(*) FROM gacha_records WHERE game = ?1 AND uid = ?2",

@@ -76,6 +76,12 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             ON gacha_records (game, uid, banner_type, time, ord);
         "#,
     )?;
+    // The GameBanana cache only saves requests for minutes and serves as an offline fallback:
+    // a month-old page is of no use either way, and the table would otherwise grow forever.
+    conn.execute(
+        "DELETE FROM gb_cache WHERE fetched_at < CAST(strftime('%s', 'now') AS INTEGER) - 30 * 86400",
+        [],
+    )?;
     Ok(conn)
 }
 

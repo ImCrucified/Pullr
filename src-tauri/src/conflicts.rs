@@ -18,7 +18,6 @@ use walkdir::WalkDir;
 enum OverrideKind {
     Texture,
     Shader,
-    ShaderRegexp,
 }
 
 impl OverrideKind {
@@ -26,7 +25,6 @@ impl OverrideKind {
         let valid_length = match self {
             Self::Texture => hash.len() == 8,
             Self::Shader => hash.len() == 16,
-            Self::ShaderRegexp => matches!(hash.len(), 8 | 16),
         };
         valid_length && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
     }
@@ -115,8 +113,6 @@ impl<'a> Section<'a> {
             OverrideKind::Texture
         } else if lower_name.starts_with("shaderoverride") {
             OverrideKind::Shader
-        } else if lower_name.starts_with("shaderregexp") {
-            OverrideKind::ShaderRegexp
         } else if lower_name.starts_with("key") {
             return Self::Key(name);
         } else {
@@ -282,41 +278,95 @@ fn encode_gbk(_text: &str) -> Option<Vec<u8>> {
     None
 }
 
-/// One comparable form of a key: lowercase, `no_*` dropped, modifiers first in a fixed order,
-/// punctuation written as its VK name ("." == "vk_oem_period").
-fn normalize_key(value: &str) -> String {
-    let mut modifiers = Vec::new();
-    let mut keys = Vec::new();
-    for token in value.to_lowercase().split_whitespace() {
-        match token {
-            "no_modifiers" | "no_ctrl" | "no_alt" | "no_shift" => {}
-            "ctrl" | "alt" | "shift" => modifiers.push(token.to_owned()),
-            _ => keys.push(canonical_key(token)),
+const CTRL: u8 = 1;
+const ALT: u8 = 2;
+const SHIFT: u8 = 4;
+const MODIFIERS: [(&str, u8); 3] = [("ctrl", CTRL), ("alt", ALT), ("shift", SHIFT)];
+
+/// A key binding as 3DMigoto checks it: the modifiers that must be held, the ones that must not
+/// (`no_ctrl`, `no_modifiers`), and the key. A modifier the binding does not mention is not
+/// checked at all, so `1` fires on Ctrl+1 too.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct KeyBind {
+    held: u8,
+    excluded: u8,
+    key: String,
+}
+
+impl KeyBind {
+    fn parse(value: &str) -> Self {
+        let mut held = 0;
+        let mut excluded = 0;
+        let mut keys = Vec::new();
+        for token in value.to_lowercase().split_whitespace() {
+            if token == "no_modifiers" {
+                excluded |= CTRL | ALT | SHIFT;
+            } else if let Some(name) = token.strip_prefix("no_") {
+                excluded |= modifier_bit(&canonical_key(name)).unwrap_or(0);
+            } else {
+                let key = canonical_key(token);
+                match modifier_bit(&key) {
+                    Some(bit) => held |= bit,
+                    None => keys.push(key),
+                }
+            }
         }
+        // "no_ctrl ctrl x" can never fire as written; read it as the "ctrl x" its author meant.
+        Self { held, excluded: excluded & !held, key: keys.join(" ") }
     }
-    modifiers.sort_by_key(|m| ["ctrl", "alt", "shift"].iter().position(|x| x == m));
-    modifiers.dedup();
-    modifiers.extend(keys);
-    modifiers.join(" ")
+
+    fn is_empty(&self) -> bool {
+        self.held == 0 && self.key.is_empty()
+    }
+
+    /// Comparable text: held modifiers in a fixed order, then the key (`no_*` dropped).
+    fn normalized(&self) -> String {
+        MODIFIERS
+            .iter()
+            .filter(|(_, bit)| self.held & bit != 0)
+            .map(|(name, _)| *name)
+            .chain((!self.key.is_empty()).then_some(self.key.as_str()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Does the key pressed with exactly the `chord` modifiers held fire this binding?
+    fn fires_on(&self, chord: u8) -> bool {
+        self.held & !chord == 0 && self.excluded & chord == 0
+    }
+}
+
+fn modifier_bit(key: &str) -> Option<u8> {
+    MODIFIERS.iter().find(|(name, _)| *name == key).map(|(_, bit)| *bit)
+}
+
+/// One comparable form of a key: lowercase, `no_*` dropped, modifiers first in a fixed order,
+/// no `VK_` prefix, punctuation written as its key name ("." == "vk_oem_period" == "oem_period").
+fn normalize_key(value: &str) -> String {
+    KeyBind::parse(value).normalized()
 }
 
 fn canonical_key(token: &str) -> String {
-    let vk = match token {
-        ";" => "vk_oem_1",
-        "/" => "vk_oem_2",
-        "`" => "vk_oem_3",
-        "[" => "vk_oem_4",
-        "\\" => "vk_oem_5",
-        "]" => "vk_oem_6",
-        "'" => "vk_oem_7",
-        "=" => "vk_oem_plus",
-        "-" => "vk_oem_minus",
-        "," => "vk_oem_comma",
-        "." => "vk_oem_period",
-        "vk_control" | "vk_lcontrol" | "vk_rcontrol" => "ctrl",
-        _ => return token.to_owned(),
+    // 3DMigoto takes key names with and without the VK_ prefix: "F1" == "VK_F1".
+    let name = token.strip_prefix("vk_").unwrap_or(token);
+    let name = match name {
+        ";" => "oem_1",
+        "/" => "oem_2",
+        "`" => "oem_3",
+        "[" => "oem_4",
+        "\\" => "oem_5",
+        "]" => "oem_6",
+        "'" => "oem_7",
+        "=" => "oem_plus",
+        "-" => "oem_minus",
+        "," => "oem_comma",
+        "." => "oem_period",
+        "control" | "lcontrol" | "rcontrol" => "ctrl",
+        "menu" | "lmenu" | "rmenu" => "alt",
+        "lshift" | "rshift" => "shift",
+        _ => name,
     };
-    vk.to_owned()
+    name.to_owned()
 }
 
 /// Full-line `;` comments, plus inline ` ; comment` tails. A `;` that is itself the whole
@@ -337,6 +387,18 @@ fn strip_comment(line: &str) -> &str {
         }
     }
     line
+}
+
+/// A TextureOverride field that replaces what is drawn: the mesh (`this`, `ib`, `vb0`) or a
+/// texture slot (`ps-t0`, `vs-t1`…). Library mods hook shared hashes only to `run` commands.
+fn replaces_content(field: &str) -> bool {
+    let field = field.to_ascii_lowercase();
+    matches!(field.as_str(), "this" | "ib" | "vb0")
+        || ["ps-t", "vs-t"].iter().any(|prefix| {
+            field
+                .strip_prefix(prefix)
+                .is_some_and(|slot| !slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 fn key_field(field: &str) -> Option<&'static str> {
@@ -404,12 +466,7 @@ fn parse_ini(path: &Path, root: &Path) -> io::Result<ParsedIni> {
                     *hash = Some(value);
                 } else if field.eq_ignore_ascii_case("match_first_index") {
                     *first_index = value.parse().ok();
-                } else if *kind == OverrideKind::Texture
-                    && ["this", "ib", "vb0"]
-                        .iter()
-                        .any(|slot| field.eq_ignore_ascii_case(slot))
-                    && !value.is_empty()
-                {
+                } else if *kind == OverrideKind::Texture && replaces_content(field) && !value.is_empty() {
                     parsed.has_mesh_override = true;
                 }
             }
@@ -447,11 +504,13 @@ fn parse_ini(path: &Path, root: &Path) -> io::Result<ParsedIni> {
 }
 
 type HashTarget = (String, Option<u32>);
+/// GameBanana mod and file, plus the mod's hashes.
+type GbContent<'a> = ((u64, Option<u64>), &'a [HashTarget]);
 
 #[derive(Default)]
 struct ModUses {
     hashes: Vec<HashTarget>,
-    keys: HashSet<String>,
+    keys: HashSet<KeyBind>,
     /// GameBanana mod and file: different files of one GB mod are separate add-ons, not duplicates.
     gb_id: Option<(u64, Option<u64>)>,
     has_mesh_override: bool,
@@ -493,8 +552,8 @@ fn read_mod_uses(path: &Path) -> ModUses {
                 .keys
                 .into_iter()
                 .filter(|site| !site.disabled)
-                .map(|site| site.normalized)
-                .filter(|key| !key.is_empty()),
+                .map(|site| KeyBind::parse(&site.raw))
+                .filter(|bind| !bind.is_empty()),
         );
     }
 
@@ -601,20 +660,16 @@ pub fn detect(
         })
         .collect();
     let mut hash_groups: HashMap<&HashTarget, Vec<usize>> = HashMap::new();
-    let mut key_groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
-    let mut gb_groups: HashMap<(u64, Option<u64>), Vec<usize>> = HashMap::new();
+    // Same GameBanana file *and* same content. One archive can hold several mod folders (one
+    // per character or part); they share the file id but are not the same mod installed twice.
+    let mut gb_groups: HashMap<GbContent<'_>, Vec<usize>> = HashMap::new();
     let mut signatures: HashMap<&[HashTarget], Vec<usize>> = HashMap::new();
     for (index, uses) in uses.iter().enumerate() {
         for hash in &uses.hashes {
             hash_groups.entry(hash).or_default().push(index);
         }
-        if let Some(character) = character_names[index].as_deref() {
-            for key in &uses.keys {
-                key_groups.entry((character, key)).or_default().push(index);
-            }
-        }
         if let Some(gb_id) = uses.gb_id {
-            gb_groups.entry(gb_id).or_default().push(index);
+            gb_groups.entry((gb_id, &uses.hashes)).or_default().push(index);
         }
         // Three different hash values are required, even when one hash targets multiple indices.
         let changes = uses.hashes.windows(2).filter(|pair| pair[0].0 != pair[1].0);
@@ -623,8 +678,69 @@ pub fn detect(
         }
     }
 
+    // A section without match_first_index applies to every draw call of its hash, so it also
+    // overlaps another mod's section for one part of it (the same hash with match_first_index).
+    let whole: HashMap<&str, Vec<usize>> = hash_groups
+        .iter()
+        .filter(|(target, _)| target.1.is_none())
+        .map(|(target, group)| (target.0.as_str(), group.clone()))
+        .collect();
+    for (target, group) in &mut hash_groups {
+        if let (Some(_), Some(extra)) = (target.1, whole.get(target.0.as_str())) {
+            group.extend(extra);
+            group.sort_unstable();
+            group.dedup();
+        }
+    }
+
+    // Keys are compared between mods of one character. A mod without a known character takes
+    // the character of the mods it shares hashes with, when they all agree.
+    let mut seen_with: Vec<HashSet<&str>> = vec![HashSet::new(); mods.len()];
+    for group in hash_groups.values() {
+        for &index in group {
+            if character_names[index].is_none() {
+                seen_with[index].extend(group.iter().filter_map(|&other| character_names[other].as_deref()));
+            }
+        }
+    }
+    let key_owner: Vec<Option<&str>> = (0..mods.len())
+        .map(|index| {
+            character_names[index].as_deref().or_else(|| {
+                let mut names = seen_with[index].iter();
+                match (names.next(), names.next()) {
+                    (Some(name), None) => Some(*name),
+                    _ => None,
+                }
+            })
+        })
+        .collect();
+    let mut binds: HashMap<(&str, &str), Vec<(usize, &KeyBind)>> = HashMap::new();
+    for (index, uses) in uses.iter().enumerate() {
+        if let Some(owner) = key_owner[index] {
+            for bind in &uses.keys {
+                binds.entry((owner, bind.key.as_str())).or_default().push((index, bind));
+            }
+        }
+    }
+    // A conflict is one key press that fires binds of two or more mods: `1` and `ctrl 1` both
+    // fire on Ctrl+1, `no_ctrl 1` and `ctrl 1` never fire together.
+    let mut key_groups: HashMap<(&str, String), Vec<usize>> = HashMap::new();
+    for ((owner, _), list) in &binds {
+        for (_, chord) in list {
+            let mut group: Vec<usize> = list
+                .iter()
+                .filter(|(_, bind)| bind.fires_on(chord.held))
+                .map(|(index, _)| *index)
+                .collect();
+            group.dedup(); // pushed in mod order
+            if group.len() > 1 {
+                key_groups.insert((owner, chord.normalized()), group);
+            }
+        }
+    }
+
     let mut duplicates = HashMap::new();
-    for ((gb_id, _), group) in gb_groups.into_iter().filter(|(_, group)| group.len() > 1) {
+    for (((gb_id, _), _), group) in gb_groups.into_iter().filter(|(_, group)| group.len() > 1) {
         record_duplicates(&mut duplicates, &group, &[format!("GameBanana #{gb_id}")]);
     }
     for (hashes, group) in signatures.into_iter().filter(|(_, group)| group.len() > 1) {
@@ -680,8 +796,8 @@ pub fn detect(
     }
     // One card per set of mods sharing keys (e.g. two mods both cycling on 1..5).
     let mut keys_by_mod_set: HashMap<Vec<usize>, Vec<String>> = HashMap::new();
-    for ((_, key), group) in key_groups.into_iter().filter(|(_, group)| group.len() > 1) {
-        keys_by_mod_set.entry(group).or_default().push(key.to_owned());
+    for ((_, key), group) in key_groups {
+        keys_by_mod_set.entry(group).or_default().push(key);
     }
     for (group, mut keys) in keys_by_mod_set {
         keys.sort_unstable();
@@ -969,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn different_first_indices_are_separate_targets() {
+    fn different_first_indices_are_separate_targets_but_the_whole_hash_overlaps_both() {
         let root = tempfile::tempdir().unwrap();
         let a = fixture(root.path(), "A", &format!("{MESH}match_first_index = 0"));
         let b = fixture(
@@ -978,7 +1094,10 @@ mod tests {
             &format!("{MESH}match_first_index = 12345"),
         );
         let c = fixture(root.path(), "C", MESH);
-        assert!(detect(&[a, b, c], None).is_empty());
+        // A section without match_first_index fires on every draw call of the hash.
+        let mut found: Vec<_> = detect(&[a, b, c], None).into_iter().map(|c| c.mods).collect();
+        found.sort();
+        assert_eq!(found, [["A", "C"], ["B", "C"]]);
     }
 
     #[test]
@@ -1032,8 +1151,63 @@ mod tests {
         assert_eq!(found[0].kind, ConflictKind::KeyBinding);
         assert_eq!(found[0].severity, Severity::Warning);
         assert_eq!(found[0].mods, ["A", "B"]);
-        assert_eq!(found[0].details, ["ctrl x", "vk_up"]);
-        assert_eq!(found[0].title, "Одинаковые клавиши («ctrl x», «vk_up») в 2 модах");
+        assert_eq!(found[0].details, ["ctrl x", "up"]);
+        assert_eq!(found[0].title, "Одинаковые клавиши («ctrl x», «up») в 2 модах");
+    }
+
+    #[test]
+    fn a_key_without_modifiers_also_fires_with_them() {
+        let root = tempfile::tempdir().unwrap();
+        let a = fixture(root.path(), "A", "[KeyA]
+key = 1
+key = no_ctrl 2
+key = ctrl 3
+key = VK_F1
+");
+        let b = fixture(root.path(), "B", "[KeyB]
+key = ctrl 1
+key = ctrl 2
+key = alt 3
+key = f1
+");
+        let characters = HashMap::from([("A".to_owned(), "Эллен".to_owned()), ("B".to_owned(), "Эллен".to_owned())]);
+        let found = detect(&[a, b], Some(&characters));
+        assert_eq!(found.len(), 1);
+        // Ctrl+1 fires both; F1 == VK_F1; "no_ctrl 2" never fires with Ctrl; Ctrl+3 and Alt+3 differ.
+        assert_eq!(found[0].details, ["ctrl 1", "f1"]);
+    }
+
+    #[test]
+    fn a_mod_without_character_is_compared_with_the_mods_it_shares_hashes_with() {
+        let root = tempfile::tempdir().unwrap();
+        let a = fixture(root.path(), "A", &format!("{MESH}[KeyA]
+key = x
+"));
+        let b = fixture(root.path(), "B", &format!("{MESH}[KeyB]
+key = x
+"));
+        let characters = HashMap::from([("A".to_owned(), "Кирена".to_owned())]);
+        let found = detect(&[a, b], Some(&characters));
+        assert!(found.iter().any(|c| c.kind == ConflictKind::KeyBinding && c.mods == ["A", "B"]));
+    }
+
+    #[test]
+    fn a_whole_hash_overlaps_one_part_of_it() {
+        let root = tempfile::tempdir().unwrap();
+        let a = fixture(root.path(), "A", "[TextureOverrideBody]
+hash = 94281d71
+ib = ResourceIB
+");
+        let b = fixture(root.path(), "B", "[TextureOverrideBodyPart]
+hash = 94281d71
+match_first_index = 1234
+ps-t0 = ResourceDiffuse
+");
+        let found = detect(&[a, b], None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, ConflictKind::Hash);
+        // Replacing a texture slot is real content, not a library hook: an error.
+        assert_eq!(found[0].severity, Severity::Error);
     }
 
     #[test]
@@ -1111,11 +1285,11 @@ mod tests {
         let (_, path) = fixture(root.path(), "A", contents);
         let parsed = parse_ini(&path.join("mod.ini"), &path).unwrap();
         assert!(!parsed.has_mesh_override);
-        assert_eq!(parsed.hashes.len(), 2);
+        // [ShaderRegexp…] sections match shader code by pattern: their `hash` is not a target.
+        assert_eq!(parsed.hashes.len(), 1);
         assert_eq!(parsed.hashes[0].kind, OverrideKind::Shader);
         assert_eq!(parsed.hashes[0].hash, "abcdef0123456789");
         assert_eq!(parsed.hashes[0].first_index, Some(12));
-        assert_eq!(parsed.hashes[1].kind, OverrideKind::ShaderRegexp);
         assert_eq!(parsed.keys.len(), 1);
         assert_eq!(
             parsed.keys[0],
@@ -1125,7 +1299,7 @@ mod tests {
                 line: 16,
                 field: "key".into(),
                 raw: "'".into(),
-                normalized: "vk_oem_7".into(),
+                normalized: "oem_7".into(),
                 ..KeySite::default()
             }
         );
@@ -1151,7 +1325,7 @@ mod tests {
                 line: 3,
                 field: "back".into(),
                 raw: "No_Shift  VK_F1".into(),
-                normalized: "vk_f1".into(),
+                normalized: "f1".into(),
                 ..KeySite::default()
             }
         );
@@ -1193,7 +1367,7 @@ mod tests {
         }
         assert_eq!(sites[2].action, None);
         assert!(!sites[2].conditional);
-        assert_eq!(sites[2].normalized, "ctrl alt shift vk_oem_period");
+        assert_eq!(sites[2].normalized, "ctrl alt shift oem_period");
         assert_eq!(normalize_key("no_modifiers VK_OEM_PERIOD"), normalize_key("."));
     }
 
@@ -1301,6 +1475,25 @@ key = F2
             };
             library::write_meta(path, &meta).unwrap();
         }
+        assert!(detect(&[a, b], None).is_empty());
+    }
+
+    #[test]
+    fn folders_of_one_archive_are_not_duplicates() {
+        // One GameBanana file unpacked into two mod folders with different content.
+        let root = tempfile::tempdir().unwrap();
+        let a = fixture(root.path(), "A", MESH);
+        let b = fixture(root.path(), "B", "[TextureOverrideOther]
+hash = 0badf00d
+this = ResourceB
+");
+        let meta = ModMeta {
+            gb_id: Some(123),
+            gb_file_id: Some(7),
+            ..ModMeta::default()
+        };
+        library::write_meta(&a.1, &meta).unwrap();
+        library::write_meta(&b.1, &meta).unwrap();
         assert!(detect(&[a, b], None).is_empty());
     }
 

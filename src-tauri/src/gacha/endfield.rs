@@ -209,7 +209,6 @@ pub async fn sync(
 ) -> Result<SyncReport, String> {
     let game = GameId::Endfield;
     let link = parse_link(url)?;
-    let uid = target.or_else(|| link.uid.clone()).unwrap_or_else(|| format!("server-{}", link.server));
     confirm_server(http, &link).await;
     let meta = AccountMeta { region: Some(format!("server {}", link.server)), timezone: Some(8), lang: Some(link.lang.clone()) };
     let q = common_query(&link);
@@ -230,34 +229,36 @@ pub async fn sync(
         }
     }
 
+    // Without an account id (none in the link, none picked by the user) the accounts made for this
+    // server are tried in turn: the history goes to the one it continues. Two accounts on one
+    // server must not be merged, and the stop mark of one must not cut the other's history short.
+    let explicit = target.or_else(|| link.uid.clone());
+    let base = format!("server-{}", link.server);
+    let candidates = match &explicit {
+        Some(uid) => vec![uid.clone()],
+        None => super::server_accounts(&state.db(), game, &base),
+    };
+    let mut chosen = None;
+    for uid in candidates {
+        let fetched = fetch_jobs(http, state, &jobs, &uid, emit).await?;
+        if explicit.is_some() || continues(&state.db(), game, &uid, &fetched.boundaries) {
+            chosen = Some((uid, fetched));
+            break;
+        }
+    }
+    let (uid, fetched) = match chosen {
+        Some(found) => found,
+        None => {
+            let uid = super::free_account_id(&state.db(), game, &base);
+            let fetched = fetch_jobs(http, state, &jobs, &uid, emit).await?;
+            (uid, fetched)
+        }
+    };
+
     super::upsert_account(&state.db(), game, &uid, &meta, false).map_err(crate::models::err)?;
     let mut added = 0;
-    let mut first = true;
-    for (weapon, key, base_url, pool) in &jobs {
-        let def = banner_def(game, key);
-        let known = super::max_ord(&state.db(), game, &uid, key, pool.as_deref());
-        if !first {
-            tokio::time::sleep(DELAY).await;
-        }
-        first = false;
-        let progress = |fetched| emit(GachaProgress { game, uid: uid.clone(), banner: key.clone(), banner_name: def.name.into(), fetched });
-        progress(0);
-        let records = paginate(
-            |cursor, _page| {
-                let url = if cursor == "0" { base_url.clone() } else { format!("{base_url}&seq_id={cursor}") };
-                let weapon = *weapon;
-                let key = key.clone();
-                async move {
-                    let body = get_json(http, &url).await?;
-                    parse_response(&body, weapon, &key)
-                }
-            },
-            known,
-            DELAY,
-            progress,
-        )
-        .await?;
-        added += super::insert_records(&mut state.db(), game, &uid, &records).map_err(crate::models::err)?;
+    for records in &fetched.records {
+        added += super::insert_records(&mut state.db(), game, &uid, records).map_err(crate::models::err)?;
     }
     {
         let conn = state.db();
@@ -267,10 +268,110 @@ pub async fn sync(
     Ok(SyncReport { total: super::total_for(state, game, &uid), uid, added, skipped: vec![] })
 }
 
+/// New records of every banner, plus the first already-known record each banner reached.
+struct Fetched {
+    records: Vec<Vec<Record>>,
+    boundaries: Vec<Record>,
+}
+
+async fn fetch_jobs(
+    http: &reqwest::Client,
+    state: &AppState,
+    jobs: &[(bool, String, String, Option<String>)],
+    uid: &str,
+    emit: &(dyn Fn(GachaProgress) + Send + Sync),
+) -> Result<Fetched, String> {
+    let game = GameId::Endfield;
+    let mut fetched = Fetched { records: Vec::new(), boundaries: Vec::new() };
+    let mut first = true;
+    for (weapon, key, base_url, pool) in jobs {
+        let def = banner_def(game, key);
+        let known = super::max_ord(&state.db(), game, uid, key, pool.as_deref());
+        if !first {
+            tokio::time::sleep(DELAY).await;
+        }
+        first = false;
+        let progress = |fetched| emit(GachaProgress { game, uid: uid.to_owned(), banner: key.clone(), banner_name: def.name.into(), fetched });
+        progress(0);
+        let boundary = std::sync::Mutex::new(None::<Record>);
+        let records = paginate(
+            |cursor, _page| {
+                let url = if cursor == "0" { base_url.clone() } else { format!("{base_url}&seq_id={cursor}") };
+                let weapon = *weapon;
+                let key = key.clone();
+                let boundary = &boundary;
+                async move {
+                    let body = get_json(http, &url).await?;
+                    let page = parse_response(&body, weapon, &key)?;
+                    if let Some(known) = known {
+                        let mut slot = boundary.lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.is_none() {
+                            *slot = page.items.iter().find(|item| item.ord <= known).cloned();
+                        }
+                    }
+                    Ok(page)
+                }
+            },
+            known,
+            DELAY,
+            progress,
+        )
+        .await?;
+        fetched.boundaries.extend(boundary.into_inner().unwrap_or_else(|e| e.into_inner()));
+        fetched.records.push(records);
+    }
+    Ok(fetched)
+}
+
+/// Does the fetched history continue the account's stored one? Every banner that reached the
+/// stored records must meet the very same record there (a pull of another account with the same
+/// sequence number has another time or item).
+fn continues(conn: &rusqlite::Connection, game: GameId, uid: &str, boundaries: &[Record]) -> bool {
+    boundaries.iter().all(|record| {
+        super::stored_record(conn, game, uid, &record.id)
+            .is_some_and(|(time, name)| time == record.time && name == record.name)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn another_accounts_history_does_not_continue_the_stored_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::open(&dir.path().join("t.db")).unwrap();
+        let game = GameId::Endfield;
+        let rec = |seq: i64, time: &str, name: &str| Record {
+            id: format!("char-{seq}"),
+            ord: seq,
+            banner_type: "standard".into(),
+            gacha_type: "standard".into(),
+            gacha_id: None,
+            item_id: None,
+            name: name.into(),
+            item_type: None,
+            rank: 4,
+            time: time.into(),
+            free: false,
+            raw: None,
+        };
+        for uid in ["server-3", "server-30"] {
+            super::super::upsert_account(&conn, game, uid, &AccountMeta::default(), true).unwrap();
+        }
+        super::super::insert_records(&mut conn, game, "server-3", &[rec(5, "2026-01-01 10:00:00", "A")]).unwrap();
+        // The same pull: the same account. Nothing reached: nothing speaks against it.
+        assert!(continues(&conn, game, "server-3", &[rec(5, "2026-01-01 10:00:00", "A")]));
+        assert!(continues(&conn, game, "server-3", &[]));
+        // The same sequence number with another time or item, or a pull the account never had.
+        assert!(!continues(&conn, game, "server-3", &[rec(5, "2026-02-01 10:00:00", "A")]));
+        assert!(!continues(&conn, game, "server-3", &[rec(4, "2025-12-01 10:00:00", "A")]));
+        // server-30 is another server, not a second account of server 3.
+        assert_eq!(super::super::server_accounts(&conn, game, "server-3"), ["server-3"]);
+        assert_eq!(super::super::free_account_id(&conn, game, "server-3"), "server-3-2");
+        assert_eq!(super::super::free_account_id(&conn, game, "server-4"), "server-4");
+    }
 
     #[test]
     fn parses_link_and_rejects_foreign_hosts() {

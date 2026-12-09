@@ -71,6 +71,19 @@ export function variantLabel(m: InstalledMod, gbFileNames?: Map<number, string>)
   return i > 0 ? folder.slice(i + 3) : folder;
 }
 
+/**
+ * variantLabel plus the folder when another installed folder came from the same file: one archive
+ * can hold several mod folders, and they all carry its file name.
+ */
+export function distinctLabel(m: InstalledMod, others: Iterable<InstalledMod>, gbFileNames?: Map<number, string>): string {
+  const label = variantLabel(m, gbFileNames);
+  if (m.gbFileId === null) return label;
+  for (const o of others) {
+    if (o.id !== m.id && o.gbId === m.gbId && o.gbFileId === m.gbFileId) return `${label} · ${stripDisabled(m.folder)}`;
+  }
+  return label;
+}
+
 /** Turns the whole mod on or off. Off remembers which files were on; on restores them (or the newest file). */
 export function useGroupToggle(game: GameId) {
   const qc = useQueryClient();

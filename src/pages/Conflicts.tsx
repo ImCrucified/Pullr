@@ -10,7 +10,7 @@ import { Badge, Button, Card, Empty, PageHeader, Spinner, Tabs } from "../compon
 import { errorText, fileUrl } from "../lib/utils";
 import type { Conflict, ConflictKind, InstalledMod } from "../types";
 import { characterLabel } from "../lib/characters";
-import { variantLabel } from "../lib/modGroups";
+import { distinctLabel } from "../lib/modGroups";
 
 type TabKey = "active" | "hidden";
 
@@ -84,7 +84,7 @@ function ConflictCard({
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm" title={mod?.folder ?? modId}>
                   {mod?.name ?? modId}
-                  {sameName && mod && <span className="text-muted"> — {variantLabel(mod)}</span>}
+                  {sameName && mod && <span className="text-muted"> — {distinctLabel(mod, modMap.values())}</span>}
                 </div>
                 <div className="truncate text-xs text-muted">
                   {characterLabel(mod?.character) ?? "Без персонажа"}

@@ -175,9 +175,11 @@ const GENSHIN_STD: &[Std] = &[
     s("10000042", &["Keqing", "Кэ Цин"]),
     s("10000041", &["Mona", "Мона"]),
     s("10000035", &["Qiqi", "Ци Ци"]),
+    // A character joins the pool with the update after her own debut banner, never during it.
+    // Dates are the day before the update: the America server (UTC-5) gets it in the evening before.
     since("10000069", "2022-09-28", &["Tighnari", "Тигнари"]),
-    since("10000079", "2023-03-01", &["Dehya", "Дэхья"]),
-    since("10000109", "2025-01-21", &["Yumemizuki Mizuki", "Юмэмидзуки Мидзуки"]),
+    since("10000079", "2023-04-11", &["Dehya", "Дэхья"]), // 3.6; debut banner in 3.5
+    since("10000109", "2025-03-25", &["Yumemizuki Mizuki", "Юмэмидзуки Мидзуки"]), // 5.5; debut in 5.4
     s("15502", &["Amos' Bow", "Лук Амоса"]),
     s("15501", &["Skyward Harp", "Небесное крыло"]),
     s("11501", &["Aquila Favonia", "Меч Сокола"]),
@@ -189,7 +191,9 @@ const GENSHIN_STD: &[Std] = &[
     s("12502", &["Wolf's Gravestone", "Волчья погибель"]),
     s("12501", &["Skyward Pride", "Небесное величие"]),
 ];
-// HSR 4.2 (3rd anniversary) added Seele, Silver Wolf and Yunli to the off-rate pool.
+// HSR 3.2 added Seele, Blade and Fu Xuan to the off-rate pool, 4.2 (3rd anniversary) added
+// Silver Wolf, Yunli and Argenti. They never drop on the Stellar Warp, so the account history cannot
+// teach them: they have to be listed here. Dates are the day before the update (America server).
 const HSR_STD: &[Std] = &[
     s("1003", &["Himeko", "Химеко"]),
     s("1004", &["Welt", "Вельт"]),
@@ -198,9 +202,12 @@ const HSR_STD: &[Std] = &[
     s("1107", &["Clara", "Клара"]),
     s("1209", &["Yanqing", "Яньцин"]),
     s("1211", &["Bailu", "Байлу"]),
-    since("1102", "2026-04-21", &["Seele", "Зеле"]),
+    since("1102", "2025-04-08", &["Seele", "Зеле"]),
+    since("1205", "2025-04-08", &["Blade", "Блэйд"]),
+    since("1208", "2025-04-08", &["Fu Xuan", "Фу Сюань"]),
     since("1006", "2026-04-21", &["Silver Wolf", "Серебряный Волк"]),
     since("1221", "2026-04-21", &["Yunli", "Юньли"]),
+    since("1302", "2026-04-21", &["Argenti", "Аргенти"]),
     s("23000", &["Night on the Milky Way", "Ночь на Млечном Пути"]),
     s("23002", &["Something Irreplaceable", "Что-то незаменимое"]),
     s("23003", &["But the Battle Isn't Over", "Но битва ещё не окончена"]),
@@ -810,6 +817,35 @@ mod tests {
         on_event.banner_type = "11".into();
         assert!(StandardPool::new(GameId::Hsr, &[odd]).contains(&on_event));
         assert!(!pool.contains(&on_event));
+    }
+
+    #[test]
+    fn debut_banner_is_not_a_lost_fifty_fifty() {
+        // Mizuki debuted on her own 5.4 banner and joined the standard pool only in 5.5.
+        let mut own = r(1, 5, "Юмэмидзуки Мидзуки");
+        own.item_id = Some("10000109".into());
+        own.time = "2025-02-20 12:00:00".into();
+        let mut later = own.clone();
+        later.id = "2".into();
+        later.time = "2025-04-01 12:00:00".into();
+        let pool = StandardPool::new(GameId::Genshin, &[]);
+        assert!(!pool.contains(&own));
+        assert!(pool.contains(&later));
+        // HSR: Seele, Blade and Fu Xuan are off-rate drops from 3.2, Argenti only from 4.2.
+        let hsr = StandardPool::new(GameId::Hsr, &[]);
+        for (id, time, standard) in [
+            ("1102", "2025-05-01 00:00:00", true),
+            ("1205", "2025-05-01 00:00:00", true),
+            ("1208", "2025-05-01 00:00:00", true),
+            ("1205", "2025-01-01 00:00:00", false),
+            ("1302", "2025-05-01 00:00:00", false),
+            ("1302", "2026-05-01 00:00:00", true),
+        ] {
+            let mut x = r(3, 5, "x");
+            x.item_id = Some(id.into());
+            x.time = time.into();
+            assert_eq!(hsr.contains(&x), standard, "{id} at {time}");
+        }
     }
 
     #[test]

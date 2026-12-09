@@ -13,6 +13,26 @@ use tauri::{AppHandle, Emitter, State};
 
 pub const META_FILE: &str = ".gachamods.json";
 
+/// Prefix of the folder an install unpacks into inside Mods (same disk, so moving the mod in is a
+/// rename); `DISABLED_` keeps 3DMigoto away from it. The rest is 6 random letters or digits.
+pub const STAGING_PREFIX: &str = "DISABLED_Pullr-";
+
+/// An install's working folder, not a mod: hidden from the library. One holding a `previous-*`
+/// backup is a failed update's recovery copy (its path is in that error) and stays visible.
+pub(crate) fn is_staging(path: &Path) -> bool {
+    let named = path.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .strip_prefix(STAGING_PREFIX)
+            .is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
+    });
+    named
+        && !std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with("previous"))
+}
+
 /// XXMI ignores any file/folder whose name starts with "DISABLED" (case-insensitive).
 pub fn is_disabled_name(name: &str) -> bool {
     name.to_ascii_uppercase().starts_with("DISABLED")
@@ -287,7 +307,7 @@ pub(crate) fn mod_paths(
 ) -> std::io::Result<impl Iterator<Item = std::io::Result<PathBuf>>> {
     Ok(fs::read_dir(mods_dir)?
         .map(|entry| entry.map(|entry| entry.path()))
-        .filter(|entry| entry.as_ref().map_or(true, |path| path.is_dir())))
+        .filter(|entry| entry.as_ref().map_or(true, |path| path.is_dir() && !is_staging(path))))
 }
 
 /// Scan top-level folders of `mods_dir` into InstalledMod records.

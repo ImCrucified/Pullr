@@ -16,7 +16,7 @@ import ModPlaceholder from "../components/ModPlaceholder";
 import RebindModal from "../components/RebindModal";
 import RabbitFxBanner from "../components/RabbitFxBanner";
 import ModVariantsModal from "../components/ModVariantsModal";
-import { groupCardMod, groupMods, keysTarget, useGroupToggle, variantLabel, type ModGroup } from "../lib/modGroups";
+import { distinctLabel, groupCardMod, groupMods, keysTarget, useGroupToggle, variantLabel, type ModGroup } from "../lib/modGroups";
 import { canOpenAuthor, useOpenAuthor } from "../lib/authors";
 import { cn, errorText, fileUrl, formatBytes, parseGbId, timeAgo } from "../lib/utils";
 import type { AutoLinkReport, GameId, GbModSummary, InstalledMod } from "../types";
@@ -515,7 +515,15 @@ export default function Library() {
     setErr(null);
     setGroupBusy(g.key);
     try {
-      for (const m of g.mods.filter((x) => x.hasUpdate)) await api.updateMod(game, m.id);
+      // folders unpacked from one file are updated together by one task
+      const files = new Set<number>();
+      for (const m of g.mods.filter((x) => x.hasUpdate)) {
+        if (m.gbFileId !== null) {
+          if (files.has(m.gbFileId)) continue;
+          files.add(m.gbFileId);
+        }
+        await api.updateMod(game, m.id);
+      }
       navigate("/downloads");
     } catch (e) {
       setErr(errorText(e));
@@ -813,7 +821,7 @@ export default function Library() {
           <p className="mt-2 text-sm font-medium break-all">
             {toDelete[0].name}
             {toDelete.length === 1 && (groupOf(toDelete[0])?.mods.length ?? 1) > 1 && (
-              <span className="text-muted"> — {variantLabel(toDelete[0])}</span>
+              <span className="text-muted"> — {distinctLabel(toDelete[0], mods)}</span>
             )}
           </p>
         )}

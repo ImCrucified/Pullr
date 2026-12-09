@@ -425,11 +425,21 @@ fn spawn_program(exe: &Path, args: &[&str], envs: &[(&str, String)]) -> CmdResul
     match command.spawn() {
         Ok(_) => Ok(()),
         Err(error) if error.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
-            // The elevated process inherits our environment block.
+            // The elevated process inherits our environment block: set the variables just for
+            // this call and put the previous values back, or every later launch (another game,
+            // XXMI) would inherit them too, e.g. this game's SteamAppId.
+            let previous: Vec<_> = envs.iter().map(|(key, _)| (*key, std::env::var_os(key))).collect();
             for (key, value) in envs {
                 std::env::set_var(key, value);
             }
-            shell_execute(exe, &args.join(" "), dir)
+            let result = shell_execute(exe, &args.join(" "), dir);
+            for (key, value) in previous {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+            result
         }
         Err(error) => Err(err(error)),
     }
