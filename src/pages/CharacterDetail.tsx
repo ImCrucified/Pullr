@@ -10,6 +10,9 @@ import { useGame } from "../store";
 import { Badge, Button, Card, CharAvatar, Empty, Spinner } from "../components/ui";
 import GbModCard from "../components/GbModCard";
 import RebindModal from "../components/RebindModal";
+import ModVariantsModal from "../components/ModVariantsModal";
+import { groupCardMod, groupMods, keysTarget, useGroupToggle, type ModGroup } from "../lib/modGroups";
+import { canOpenAuthor, useOpenAuthor } from "../lib/authors";
 import { errorText } from "../lib/utils";
 import { OTHER_LABEL, useAllCharacters, type CharEntry } from "../lib/characters";
 import type { InstalledMod } from "../types";
@@ -25,6 +28,10 @@ export default function CharacterDetail() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [rebind, setRebind] = useState<InstalledMod | null>(null);
+  const [variantsKey, setVariantsKey] = useState<string | null>(null);
+  const [groupBusy, setGroupBusy] = useState<string | null>(null);
+  const toggleGroup = useGroupToggle(game);
+  const openAuthor = useOpenAuthor((e) => setErr(errorText(e)));
 
   const mods = useMemo(() => modsQ.data ?? [], [modsQ.data]);
   const isOther = key === "other";
@@ -37,9 +44,12 @@ export default function CharacterDetail() {
     [mods, all.byModId, key, isOther],
   );
   const myIds = useMemo(() => new Set(myMods.map((m) => m.id)), [myMods]);
+  const myGroups = useMemo(() => groupMods(myMods), [myMods]);
+  const variantsGroup = variantsKey ? myGroups.find((g) => g.key === variantsKey) ?? null : null;
 
   const conflictsQ = useConflicts(game);
   const conflicts = (conflictsQ.data ?? []).filter((c) => !c.ignored && c.mods.some((id) => myIds.has(id)));
+  const conflictedIds = new Set(conflicts.flatMap((c) => c.mods));
   const modById = useMemo(() => new Map(mods.map((m) => [m.id, m])), [mods]);
 
   const popular = useQuery({
@@ -83,6 +93,18 @@ export default function CharacterDetail() {
     }
   }
 
+  async function toggleWhole(g: ModGroup, enabled: boolean) {
+    setErr(null);
+    setGroupBusy(g.key);
+    try {
+      await toggleGroup(g, enabled);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setGroupBusy(null);
+    }
+  }
+
   const back = (
     <Button variant="ghost" onClick={() => navigate("/characters")}>
       <ArrowLeft className="size-4" /> Персонажи
@@ -92,7 +114,7 @@ export default function CharacterDetail() {
   if (modsQ.isLoading || all.isLoading) return <div><div className="mb-3">{back}</div><div className="flex justify-center py-20"><Spinner /></div></div>;
   if (!entry) return <div><div className="mb-3">{back}</div><Empty title="Персонаж не найден" /></div>;
 
-  const enabledCount = myMods.filter((m) => m.enabled).length;
+  const enabledCount = myGroups.filter((g) => g.enabled.length > 0).length;
 
   return (
     <div>
@@ -106,7 +128,7 @@ export default function CharacterDetail() {
           <div className="min-w-0 flex-1">
             <h1 className="font-display text-3xl font-semibold leading-tight break-words">{entry.name}</h1>
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="rounded-full border border-line bg-bg/60 px-3 py-1 text-xs font-medium">Установлено <b className="ml-1 text-accent-2">{myMods.length}</b></span>
+              <span className="rounded-full border border-line bg-bg/60 px-3 py-1 text-xs font-medium">Установлено <b className="ml-1 text-accent-2">{myGroups.length}</b></span>
               <span className="rounded-full border border-line bg-bg/60 px-3 py-1 text-xs font-medium">Включено <b className="ml-1 text-accent-2">{enabledCount}</b></span>
               {entry.categoryId !== null && entry.itemCount > 0 && (
                 <span className="rounded-full border border-line bg-bg/60 px-3 py-1 text-xs font-medium text-muted">{entry.itemCount} на GB</span>
@@ -133,20 +155,26 @@ export default function CharacterDetail() {
         <Empty title="Модов не установлено" hint="Найдите моды для этого персонажа на GameBanana." />
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-4">
-          {myMods.map((m) => (
-            <ModCard
-              key={m.id}
-              mod={m}
-              charName={isOther ? null : entry.name}
-              charIcon={entry.iconUrl}
-              charHiRes={entry.hiRes}
-              conflicted={conflicts.some((c) => c.mods.includes(m.id))}
-              busy={busyId === m.id}
-              onOpen={m.gbId !== null ? () => navigate(`/store/${m.gbId}`) : undefined}
-              onToggle={(v) => void toggle(m, v)}
-              onOpenFolder={() => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
-            />
-          ))}
+          {myGroups.map((g) => {
+            const m = g.primary;
+            return (
+              <ModCard
+                key={g.key}
+                mod={groupCardMod(g)}
+                charName={isOther ? null : entry.name}
+                charIcon={entry.iconUrl}
+                charHiRes={entry.hiRes}
+                conflicted={g.mods.some((x) => conflictedIds.has(x.id))}
+                busy={groupBusy === g.key}
+                variants={{ total: g.mods.length, active: g.enabled.length, onOpen: () => setVariantsKey(g.key) }}
+                onOpen={m.gbId !== null ? () => navigate(`/store/${m.gbId}`) : undefined}
+                onToggle={(v) => void toggleWhole(g, v)}
+                onOpenFolder={() => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
+                onKeys={() => setRebind(keysTarget(g))}
+                onAuthor={canOpenAuthor(m) ? () => void openAuthor(m) : undefined}
+              />
+            );
+          })}
         </div>
       )}
 
@@ -205,6 +233,15 @@ export default function CharacterDetail() {
         </>
       )}
 
+      <ModVariantsModal
+        group={variantsGroup}
+        onClose={() => setVariantsKey(null)}
+        conflictedIds={conflictedIds}
+        busyId={busyId}
+        onToggle={(m, v) => void toggle(m, v)}
+        onKeys={(m) => setRebind(m)}
+        onOpenFolder={(m) => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
+      />
       <RebindModal game={game} mod={rebind} siblings={myMods} onClose={() => setRebind(null)} />
     </div>
   );

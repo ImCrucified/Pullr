@@ -10,6 +10,7 @@ import { Badge, Button, Card, Empty, PageHeader, Spinner, Tabs } from "../compon
 import { errorText, fileUrl } from "../lib/utils";
 import type { Conflict, ConflictKind, InstalledMod } from "../types";
 import { characterLabel } from "../lib/characters";
+import { variantLabel } from "../lib/modGroups";
 
 type TabKey = "active" | "hidden";
 
@@ -65,6 +66,8 @@ function ConflictCard({
         {conflict.mods.map((modId, i) => {
           const mod = modMap.get(modId);
           const img = mod ? fileUrl(mod.preview) ?? mod.thumbnailUrl : undefined;
+          // files of one mod share its name: the file/folder tells them apart
+          const sameName = !!mod && conflict.mods.some((id) => id !== modId && modMap.get(id)?.name === mod.name);
           return (
             <div
               key={modId}
@@ -79,7 +82,10 @@ function ConflictCard({
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm" title={mod?.name ?? modId}>{mod?.name ?? modId}</div>
+                <div className="truncate text-sm" title={mod?.folder ?? modId}>
+                  {mod?.name ?? modId}
+                  {sameName && mod && <span className="text-muted"> — {variantLabel(mod)}</span>}
+                </div>
                 <div className="truncate text-xs text-muted">
                   {characterLabel(mod?.character) ?? "Без персонажа"}
                   {mod?.author ? ` · ${mod.author}` : ""}

@@ -7,6 +7,8 @@ import { GAME_META } from "../lib/utils";
 import { PullrLogo } from "./ui";
 import GameIcon from "./GameIcon";
 import { useGame } from "../store";
+import { countMods } from "../lib/modGroups";
+import { APP_VERSION } from "../lib/version";
 
 function Item({ to, icon, label, badge, tone }: { to: string; icon: ReactNode; label: string; badge?: number; tone?: "danger" }) {
   return (
@@ -63,6 +65,7 @@ export default function Sidebar() {
   const navigate = useNavigate();
   const info = (useGames().data ?? []).find((g) => g.id === game);
   const mods = useMods(game).data ?? [];
+  const modCount = countMods(mods);
   const conflicts = (useConflicts(game).data ?? []).filter((c) => !c.ignored);
   const active = (useDownloads().data ?? []).filter((d) => d.status !== "done" && d.status !== "error");
 
@@ -72,7 +75,7 @@ export default function Sidebar() {
         <PullrLogo size={34} />
         <div className="flex items-baseline gap-2">
           <span className="font-display text-[16px] font-semibold leading-tight">Pullr</span>
-          <span className="text-[10px] text-muted/70">v0.1</span>
+          <span className="text-[10px] text-muted/70">v{APP_VERSION}</span>
         </div>
       </button>
       <button
@@ -84,7 +87,7 @@ export default function Sidebar() {
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-semibold leading-tight">{info?.shortName ?? GAME_META[game].label}</div>
           <div className="mt-0.5 text-[11px] text-muted tabular-nums">
-            <span className="text-accent-2">{mods.filter((m) => m.enabled).length}</span> из {mods.length} модов вкл.
+            <span className="text-accent-2">{modCount.enabled}</span> из {modCount.total} модов вкл.
           </div>
         </div>
         <ChevronsUpDown className="size-4 shrink-0 text-muted transition-colors group-hover:text-text" />
@@ -92,7 +95,7 @@ export default function Sidebar() {
       <nav className="flex-1 overflow-auto px-3 pb-4">
         <Section title="Моды">
           <Item to="/dashboard" icon={<LayoutDashboard />} label="Главная" />
-          <Item to="/library" icon={<Library />} label="Библиотека" badge={mods.length} />
+          <Item to="/library" icon={<Library />} label="Библиотека" badge={modCount.total} />
           <Item to="/characters" icon={<Users />} label="Персонажи" />
           <Item to="/store" icon={<LayoutGrid />} label="Каталог" />
         </Section>

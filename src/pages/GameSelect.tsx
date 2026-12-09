@@ -11,6 +11,7 @@ import GameIcon from "../components/GameIcon";
 import { cn, errorText } from "../lib/utils";
 import { GAME_THEME } from "../lib/theme";
 import type { GameId, GameInfo } from "../types";
+import { APP_VERSION } from "../lib/version";
 
 type StatusTone = "ok" | "warn" | "danger";
 
@@ -109,7 +110,7 @@ export default function GameSelect() {
             <div className="flex items-center gap-3">
               <PullrLogo size={40} />
               <span className="font-display text-xl font-semibold">Pullr</span>
-              <span className="text-xs text-muted/70">v0.1</span>
+              <span className="text-xs text-muted/70">v{APP_VERSION}</span>
             </div>
             <h1 className="mt-6 font-display text-4xl font-bold leading-[1.05]">Какую игру модим?</h1>
             <p className="mt-2 max-w-xl text-sm text-muted">

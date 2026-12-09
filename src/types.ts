@@ -33,13 +33,19 @@ export interface InstalledMod {
   character: string | null;
   gbId: number | null;
   gbFileId: number | null;
+  /** GameBanana file name (newer installs only). */
+  gbFileName: string | null;
   author: string | null;
+  /** GameBanana member id of the author, if known. */
+  authorId: number | null;
   installedAt: number | null;
   gbDateModified: number | null;
   preview: string | null;
   thumbnailUrl: string | null;
   hasUpdate: boolean;
   iniCount: number;
+  /** key / back bindings in the mod's .ini files. */
+  keyCount: number;
   sizeBytes: number;
 }
 
@@ -47,6 +53,7 @@ export interface GbModSummary {
   id: number;
   name: string;
   author: string | null;
+  authorId: number | null;
   authorAvatar: string | null;
   thumbnail: string | null;
   categoryId: number | null;
@@ -109,6 +116,20 @@ export interface DownloadTask {
   bytesTotal: number;
   error: string | null;
   installedModIds: string[];
+  /** Update of an installed mod (its folder is replaced). */
+  replaceModId?: string | null;
+}
+
+export interface GbMember {
+  id: number;
+  name: string;
+  title: string | null;
+  avatar: string | null;
+  banner: string | null;
+  profileUrl: string;
+  joinDate: number | null;
+  subscribers: number;
+  online: boolean;
 }
 
 export type ConflictKind = "hash" | "keyBinding" | "duplicate";
@@ -179,6 +200,21 @@ export interface LaunchInfo {
   recommendedLaunchOptions: string;
 }
 
+export interface RabbitFxStatus {
+  supported: boolean;
+  cores: string[];
+  dependents: string[];
+  outdated: string[];
+  outdatedLines: number;
+}
+
+export interface RabbitFxFixReport {
+  files: number;
+  lines: number;
+  mods: string[];
+  skipped: string[];
+}
+
 export interface KeySite {
   iniPath: string;
   section: string;
@@ -186,6 +222,15 @@ export interface KeySite {
   field: string;
   raw: string;
   normalized: string;
+  /** Switched off in Pullr (line commented out). */
+  disabled: boolean;
+  /** Section `type`: cycle / toggle / hold / activate (null = activate). */
+  action: string | null;
+  /** First `$variable` the key changes and how many values it cycles through. */
+  variable: string | null;
+  states: number | null;
+  /** Section has a `condition` (usually: only while the character is on screen). */
+  conditional: boolean;
 }
 
 export interface AutoLinkReport {

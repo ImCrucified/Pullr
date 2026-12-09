@@ -188,17 +188,69 @@ export function Select<T extends string | number>({ value, onChange, options, cl
   );
 }
 
-/** Centered modal dialog. */
-export function Modal({ open, onClose, title, children, footer, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
-  if (!open) return null;
+/** Rounded accent checkbox; the real input stays for keyboard and screen readers. */
+export function Checkbox({ checked, onChange, disabled, className }: { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean; className?: string }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onClose}>
-      <div className={cn("w-full rounded-2xl bg-panel border border-line shadow-[0_24px_48px_-16px_rgb(0_0_0/0.7)]", wide ? "max-w-3xl" : "max-w-lg")} onClick={(e) => e.stopPropagation()}>
+    <span className={cn("relative inline-grid size-5 shrink-0 place-items-center", className)}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className="peer absolute inset-0 m-0 cursor-pointer appearance-none rounded-md border-[1.5px] border-muted/50 bg-panel-2 transition-colors hover:border-accent/70 checked:border-accent checked:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50"
+      />
+      <Check
+        strokeWidth={3.5}
+        className="pointer-events-none relative size-3.5 scale-50 text-bg opacity-0 transition-all duration-150 peer-checked:scale-100 peer-checked:opacity-100"
+      />
+    </span>
+  );
+}
+
+/** Centered modal dialog. */
+/** Open modals, last = topmost: Esc closes only the dialog on top. */
+const modalStack: symbol[] = [];
+
+export function Modal({ open, onClose, title, children, footer, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  // a text selection dragged out of the dialog must not close it: only a click that starts on the backdrop does
+  const downOnBackdrop = useRef(false);
+  useEffect(() => {
+    if (!open) return;
+    const id = Symbol("modal");
+    modalStack.push(id);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || modalStack[modalStack.length - 1] !== id) return;
+      e.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      modalStack.splice(modalStack.indexOf(id), 1);
+    };
+  }, [open]);
+  if (!open) return null;
+  // Portal: inside a scrolled / animated page "fixed" would be centred on the whole content, off-screen.
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onMouseDown={(e) => { downOnBackdrop.current = e.target === e.currentTarget; }}
+      onClick={(e) => { if (downOnBackdrop.current && e.target === e.currentTarget) onClose(); }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={cn("w-full rounded-2xl bg-panel border border-line shadow-[0_24px_48px_-16px_rgb(0_0_0/0.7)]", wide ? "max-w-3xl" : "max-w-lg")}
+      >
         <div className="px-5 py-4 border-b border-line text-[15px] font-semibold">{title}</div>
         <div className={cn("p-5 overflow-auto", wide ? "max-h-[70vh]" : "max-h-[60vh]")}>{children}</div>
         {footer && <div className="px-5 py-3 border-t border-line flex justify-end gap-2">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

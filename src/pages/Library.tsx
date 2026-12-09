@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Check, ChevronDown, ExternalLink, Link2, FolderOpen, RefreshCw, Search, Upload, X,
+  Check, ChevronDown, ExternalLink, Layers, Link2, FolderOpen, RefreshCw, Search, Upload, X,
 } from "lucide-react";
 import { api } from "../api";
 import { useConflicts, useGameStatus, useMods } from "../hooks";
@@ -13,6 +13,11 @@ import { Badge, Button, CharacterPicker, Empty, Input, Modal, PageHeader, Spinne
 import { AutoImage } from "../components/RemoteImage";
 import ModCard, { ModPreview } from "../components/ModCard";
 import ModPlaceholder from "../components/ModPlaceholder";
+import RebindModal from "../components/RebindModal";
+import RabbitFxBanner from "../components/RabbitFxBanner";
+import ModVariantsModal from "../components/ModVariantsModal";
+import { groupCardMod, groupMods, keysTarget, useGroupToggle, variantLabel, type ModGroup } from "../lib/modGroups";
+import { canOpenAuthor, useOpenAuthor } from "../lib/authors";
 import { cn, errorText, fileUrl, formatBytes, parseGbId, timeAgo } from "../lib/utils";
 import type { AutoLinkReport, GameId, GbModSummary, InstalledMod } from "../types";
 import { CHAR_NONE, CHAR_OTHER, OTHER_LABEL, characterToPicker, characterToStore, useAllCharacters, useModCharacters } from "../lib/characters";
@@ -343,7 +348,12 @@ export default function Library() {
   const [character, setCharacter] = useState<string>("all");
   const [detail, setDetail] = useState<InstalledMod | null>(null);
   const [charDraft, setCharDraft] = useState("");
-  const [toDelete, setToDelete] = useState<InstalledMod | null>(null);
+  /** files to delete: one file, or every file of a mod */
+  const [toDelete, setToDelete] = useState<InstalledMod[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [variantsKey, setVariantsKey] = useState<string | null>(null);
+  const [groupBusy, setGroupBusy] = useState<string | null>(null);
+  const [keysOf, setKeysOf] = useState<InstalledMod | null>(null);
   const [autoLinkOpen, setAutoLinkOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pageBusy, setPageBusy] = useState(false);
@@ -354,6 +364,10 @@ export default function Library() {
   const { names: charMap, icons: charIcons, hiRes: charHiRes } = useModCharacters(game, mods);
   const allChars = useAllCharacters(game);
   const charOf = (m: InstalledMod) => charMap.get(m.id) ?? null;
+  const groups = useMemo(() => groupMods(mods), [mods]);
+  const groupOf = (m: InstalledMod) => groups.find((g) => g.mods.some((x) => x.id === m.id)) ?? null;
+  const toggleGroup = useGroupToggle(game);
+  const openAuthor = useOpenAuthor((e) => setErr(errorText(e)));
 
   const conflictedIds = useMemo(() => {
     const s = new Set<string>();
@@ -364,15 +378,17 @@ export default function Library() {
     return s;
   }, [conflictsQ.data]);
 
+  const groupConflicted = (g: ModGroup) => g.mods.some((m) => conflictedIds.has(m.id));
+  // counted per mod: several files of one GameBanana mod are one entry
   const counts = useMemo(
     () => ({
-      all: mods.length,
-      enabled: mods.filter((m) => m.enabled).length,
-      disabled: mods.filter((m) => !m.enabled).length,
-      updates: mods.filter((m) => m.hasUpdate).length,
-      conflicts: mods.filter((m) => conflictedIds.has(m.id)).length,
+      all: groups.length,
+      enabled: groups.filter((g) => g.enabled.length > 0).length,
+      disabled: groups.filter((g) => g.enabled.length === 0).length,
+      updates: groups.filter((g) => g.hasUpdate).length,
+      conflicts: groups.filter((g) => g.mods.some((m) => conflictedIds.has(m.id))).length,
     }),
-    [mods, conflictedIds],
+    [groups, conflictedIds],
   );
 
   const characterOptions = useMemo(
@@ -391,18 +407,26 @@ export default function Library() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return mods.filter((m) => {
-      if (tab === "enabled" && !m.enabled) return false;
-      if (tab === "disabled" && m.enabled) return false;
-      if (tab === "updates" && !m.hasUpdate) return false;
-      if (tab === "conflicts" && !conflictedIds.has(m.id)) return false;
+    const charOk = (m: InstalledMod) => {
       const ch = charMap.get(m.id) ?? null;
-      if (character === NO_CHARACTER && ch) return false;
-      if (character !== "all" && character !== NO_CHARACTER && ch !== character) return false;
-      if (q && !m.name.toLowerCase().includes(q) && !(ch ?? "").toLowerCase().includes(q)) return false;
+      if (character === NO_CHARACTER) return !ch;
+      return character === "all" || ch === character;
+    };
+    const textOk = (m: InstalledMod) => {
+      const ch = charMap.get(m.id) ?? "";
+      return [m.name, ch, m.author ?? "", variantLabel(m)].some((t) => t.toLowerCase().includes(q));
+    };
+    return groups.filter((g) => {
+      if (tab === "enabled" && g.enabled.length === 0) return false;
+      if (tab === "disabled" && g.enabled.length > 0) return false;
+      if (tab === "updates" && !g.hasUpdate) return false;
+      if (tab === "conflicts" && !g.mods.some((m) => conflictedIds.has(m.id))) return false;
+      if (!g.mods.some(charOk)) return false;
+      if (q && !g.mods.some(textOk)) return false;
       return true;
     });
-  }, [mods, tab, character, search, conflictedIds, charMap]);
+  }, [groups, tab, character, search, conflictedIds, charMap]);
+  const variantsGroup = variantsKey ? groups.find((g) => g.key === variantsKey) ?? null : null;
 
   async function invalidateAll() {
     await Promise.all([
@@ -427,6 +451,18 @@ export default function Library() {
     } catch (e) {
       if (prev) qc.setQueryData<InstalledMod[]>(["mods", game], prev);
       setErr(errorText(e));
+    }
+  }
+
+  async function toggleWhole(g: ModGroup, enabled: boolean) {
+    setErr(null);
+    setGroupBusy(g.key);
+    try {
+      await toggleGroup(g, enabled);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setGroupBusy(null);
     }
   }
 
@@ -474,20 +510,34 @@ export default function Library() {
     }
   }
 
-  async function doDelete() {
-    if (!toDelete) return;
+  /** Updates every file of the mod that has a newer upload. */
+  async function runGroupUpdate(g: ModGroup) {
     setErr(null);
-    setBusyId(toDelete.id);
+    setGroupBusy(g.key);
     try {
-      await api.deleteMod(game, toDelete.id);
-      setToDelete(null);
-      setDetail(null);
-      await qc.invalidateQueries({ queryKey: ["mods", game] });
-      await qc.invalidateQueries({ queryKey: ["games"] });
+      for (const m of g.mods.filter((x) => x.hasUpdate)) await api.updateMod(game, m.id);
+      navigate("/downloads");
     } catch (e) {
       setErr(errorText(e));
     } finally {
-      setBusyId(null);
+      setGroupBusy(null);
+    }
+  }
+
+  async function doDelete() {
+    if (!toDelete) return;
+    setErr(null);
+    setDeleting(true);
+    try {
+      for (const m of toDelete) await api.deleteMod(game, m.id);
+      if (detail && toDelete.some((m) => m.id === detail.id)) setDetail(null);
+      setToDelete(null);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setDeleting(false);
+      await qc.invalidateQueries({ queryKey: ["mods", game] });
+      await qc.invalidateQueries({ queryKey: ["games"] });
     }
   }
 
@@ -495,8 +545,12 @@ export default function Library() {
     if (!detail) return;
     setErr(null);
     const value = characterToStore(charDraft);
+    // other files of the same mod that showed the same character follow it
+    const old = charOf(detail);
+    const g = groupOf(detail);
+    const targets = g ? g.mods.filter((m) => m.id === detail.id || charOf(m) === old) : [detail];
     try {
-      await api.setModCharacter(game, detail.id, value);
+      for (const m of targets) await api.setModCharacter(game, m.id, value);
       setDetail({ ...detail, character: value });
       await qc.invalidateQueries({ queryKey: ["mods", game] });
     } catch (e) {
@@ -538,10 +592,12 @@ export default function Library() {
         }
       />
 
+      <RabbitFxBanner game={game} modsVersion={modsQ.dataUpdatedAt} />
+
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Input
           icon={<Search />}
-          placeholder="Поиск модов…"
+          placeholder="Мод, персонаж или автор…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="w-full sm:w-64"
@@ -604,24 +660,50 @@ export default function Library() {
         <Empty icon={<Search />} title="Ничего не найдено" hint="Попробуйте изменить поиск или фильтры." />
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-4">
-          {filtered.map((m) => (
-            <ModCard
-              key={m.id}
-              mod={m}
-              charName={charOf(m)}
-              charIcon={charIcons.get(m.id) ?? null}
-              charHiRes={charHiRes.get(m.id)}
-              conflicted={conflictedIds.has(m.id)}
-              updating={busyId === m.id}
-              onOpen={() => openDetail(m)}
-              onToggle={(v) => void toggle(m, v)}
-              onOpenFolder={() => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
-              onUpdate={() => void runUpdate(m)}
-              onDelete={() => setToDelete(m)}
-            />
-          ))}
+          {filtered.map((g) => {
+            const m = g.primary;
+            return (
+              <ModCard
+                key={g.key}
+                mod={groupCardMod(g)}
+                charName={charOf(m)}
+                charIcon={charIcons.get(m.id) ?? null}
+                charHiRes={charHiRes.get(m.id)}
+                conflicted={groupConflicted(g)}
+                updating={groupBusy === g.key || g.mods.some((x) => busyId === x.id)}
+                busy={groupBusy === g.key}
+                variants={{ total: g.mods.length, active: g.enabled.length, onOpen: () => setVariantsKey(g.key) }}
+                onOpen={() => openDetail(m)}
+                onToggle={(v) => void toggleWhole(g, v)}
+                onOpenFolder={() => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
+                onKeys={() => setKeysOf(keysTarget(g))}
+                onUpdate={() => void runGroupUpdate(g)}
+                onDelete={() => setToDelete(g.mods)}
+                onAuthor={canOpenAuthor(m) ? () => void openAuthor(m) : undefined}
+              />
+            );
+          })}
         </div>
       )}
+
+      <ModVariantsModal
+        group={variantsGroup}
+        onClose={() => setVariantsKey(null)}
+        conflictedIds={conflictedIds}
+        busyId={busyId}
+        onToggle={(m, v) => void toggle(m, v)}
+        onKeys={(m) => setKeysOf(m)}
+        onOpenFolder={(m) => void api.openModFolder(game, m.id).catch((e) => setErr(errorText(e)))}
+        onUpdate={(m) => void runUpdate(m)}
+        onDelete={(m) => setToDelete([m])}
+      />
+
+      <RebindModal
+        game={game}
+        mod={keysOf}
+        siblings={keysOf && charOf(keysOf) ? mods.filter((m) => charOf(m) === charOf(keysOf)) : mods}
+        onClose={() => setKeysOf(null)}
+      />
 
       <Modal
         open={detail !== null}
@@ -648,7 +730,18 @@ export default function Library() {
                   {detail.hasUpdate && <Badge overlay tone="warn">Обновление</Badge>}
                   {conflictedIds.has(detail.id) && <Badge overlay tone="danger">Конфликт</Badge>}
                 </div>
-                <div className="truncate text-muted">{detail.author ?? "Автор неизвестен"}</div>
+                {canOpenAuthor(detail) ? (
+                  <button
+                    type="button"
+                    title="Все моды автора"
+                    onClick={() => void openAuthor(detail)}
+                    className="w-fit max-w-full truncate text-left text-muted hover:text-accent-2 hover:underline cursor-pointer"
+                  >
+                    {detail.author}
+                  </button>
+                ) : (
+                  <div className="truncate text-muted">{detail.author ?? "Автор неизвестен"}</div>
+                )}
                 <div className="text-xs text-muted">Установлен {timeAgo(detail.installedAt)}</div>
               </div>
             </div>
@@ -684,30 +777,46 @@ export default function Library() {
               />
             </div>
 
-            {detail.gbId !== null && (
-              <Button onClick={() => navigate(`/store/${detail.gbId}`)}>
-                <ExternalLink className="size-4" /> Открыть на GameBanana
-              </Button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {detail.gbId !== null && (
+                <Button onClick={() => navigate(`/store/${detail.gbId}`)}>
+                  <ExternalLink className="size-4" /> Страница мода
+                </Button>
+              )}
+              {(groupOf(detail)?.mods.length ?? 1) > 1 && (
+                <Button onClick={() => { const g = groupOf(detail); setDetail(null); if (g) setVariantsKey(g.key); }}>
+                  <Layers className="size-4" /> Файлы мода ({groupOf(detail)?.mods.length})
+                </Button>
+              )}
+            </div>
           </div>
         )}
       </Modal>
 
       <Modal
         open={toDelete !== null}
-        onClose={() => setToDelete(null)}
-        title="Удалить мод"
+        onClose={() => { if (!deleting) setToDelete(null); }}
+        title={toDelete && toDelete.length > 1 ? "Удалить мод со всеми файлами" : "Удалить мод"}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setToDelete(null)}>Отмена</Button>
-            <Button variant="danger" loading={busyId === toDelete?.id} onClick={() => void doDelete()}>
+            <Button variant="ghost" disabled={deleting} onClick={() => setToDelete(null)}>Отмена</Button>
+            <Button variant="danger" loading={deleting} onClick={() => void doDelete()}>
               Удалить
             </Button>
           </>
         }
       >
-        <p className="text-sm">Мод будет перемещён в корзину.</p>
-        {toDelete && <p className="mt-2 text-sm font-medium break-all">{toDelete.name}</p>}
+        <p className="text-sm">
+          {toDelete && toDelete.length > 1 ? `Все файлы мода (${toDelete.length}) будут перемещены в корзину.` : "Мод будет перемещён в корзину."}
+        </p>
+        {toDelete && toDelete.length > 0 && (
+          <p className="mt-2 text-sm font-medium break-all">
+            {toDelete[0].name}
+            {toDelete.length === 1 && (groupOf(toDelete[0])?.mods.length ?? 1) > 1 && (
+              <span className="text-muted"> — {variantLabel(toDelete[0])}</span>
+            )}
+          </p>
+        )}
       </Modal>
 
       <AutoLinkModal game={game} open={autoLinkOpen} onClose={() => setAutoLinkOpen(false)} mods={mods} />

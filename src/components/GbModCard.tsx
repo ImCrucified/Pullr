@@ -1,11 +1,23 @@
 import { Download, Heart, ImageOff } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { Badge, CharAvatar } from "./ui";
 import { cn, formatNumber, timeAgo } from "../lib/utils";
 import type { GbModSummary } from "../types";
 import type { CharEntry } from "../lib/characters";
 import NsfwImage from "./NsfwImage";
 
-export default function GbModCard({ mod, installed, char, onOpen }: { mod: GbModSummary; installed: boolean; char: CharEntry | null; onOpen: () => void }) {
+export default function GbModCard({
+  mod, installed, char, onOpen, authorLink = true,
+}: {
+  mod: GbModSummary;
+  installed: boolean;
+  char: CharEntry | null;
+  onOpen: () => void;
+  /** author name opens the author page (off on the author page itself) */
+  authorLink?: boolean;
+}) {
+  const navigate = useNavigate();
+  const authorId = authorLink ? mod.authorId : null;
   return (
     <div
       onClick={onOpen}
@@ -51,7 +63,18 @@ export default function GbModCard({ mod, installed, char, onOpen }: { mod: GbMod
           ) : (
             mod.categoryName && <span className="truncate text-text/85">{mod.categoryName}</span>
           )}
-          <span className="truncate before:mr-1.5 before:content-['·'] first:before:hidden">{mod.author ?? "Автор неизвестен"}</span>
+          {authorId ? (
+            <button
+              type="button"
+              title="Все моды автора"
+              onClick={(e) => { e.stopPropagation(); navigate(`/authors/${authorId}`); }}
+              className="min-w-0 truncate before:mr-1.5 before:content-['·'] first:before:hidden hover:text-accent-2 cursor-pointer"
+            >
+              <span className="hover:underline">{mod.author ?? "Автор неизвестен"}</span>
+            </button>
+          ) : (
+            <span className="truncate before:mr-1.5 before:content-['·'] first:before:hidden">{mod.author ?? "Автор неизвестен"}</span>
+          )}
         </div>
         <div className="mt-auto flex items-center gap-3 border-t border-line/70 pt-2 text-[11px] text-muted tabular-nums">
           <span className="flex items-center gap-1" title="Скачиваний"><Download className="size-3.5" />{formatNumber(mod.downloads)}</span>

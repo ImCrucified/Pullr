@@ -7,6 +7,7 @@ pub mod install;
 pub mod library;
 pub mod models;
 mod portraits;
+pub mod rabbitfx;
 pub mod profiles;
 pub mod state;
 mod steam;
@@ -16,15 +17,13 @@ use tauri::{Emitter, Manager};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            // A second launch (e.g. from a pullr:// link) forwards its args here.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // A second launch (e.g. from a pullr:// link) lands here. With the "deep-link"
+            // feature the plugin also forwards the link to `on_open_url` below, so handling
+            // argv here too would queue the same install twice.
             if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
                 let _ = w.set_focus();
-            }
-            for arg in argv {
-                if arg.starts_with("pullr:") {
-                    install::handle_deep_link(app, &arg);
-                }
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -58,6 +57,7 @@ pub fn run() {
                     });
                 }
             }
+            games::allow_mod_previews(app.handle());
             library::start_watcher(app.handle().clone());
             let _ = app.emit("app-ready", ());
             Ok(())
@@ -95,6 +95,7 @@ pub fn run() {
             gamebanana::gb_list_mods,
             gamebanana::gb_characters,
             gamebanana::gb_mod_detail,
+            gamebanana::gb_member,
             // install.rs
             install::install_mod,
             install::install_from_url,
@@ -102,11 +103,15 @@ pub fn run() {
             install::clear_downloads,
             install::check_updates,
             install::update_mod,
+            install::take_deep_link,
             // conflicts.rs
             conflicts::scan_conflicts,
             conflicts::ignore_conflict,
             conflicts::conflict_key_sites,
             conflicts::rebind_key,
+            conflicts::set_key_enabled,
+            rabbitfx::rabbitfx_status,
+            rabbitfx::rabbitfx_fix,
             // gacha/
             gacha::gacha_accounts,
             gacha::gacha_set_active,

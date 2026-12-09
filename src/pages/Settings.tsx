@@ -9,6 +9,7 @@ import { Badge, Button, Card, Input, PageHeader, Select, Spinner, Switch } from 
 import GameIcon from "../components/GameIcon";
 import { cn, errorText } from "../lib/utils";
 import type { GameId, GameInfo, LaunchConfig, Settings as SettingsType } from "../types";
+import { APP_VERSION } from "../lib/version";
 
 function LaunchCard({
   game,
@@ -250,15 +251,18 @@ export default function Settings() {
     setSaving(true);
     try {
       await api.saveSettings(next);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      // The draft only bridges the save: afterwards the saved settings are the truth again,
+      // otherwise a later save would send stale fields (e.g. a mods folder changed meanwhile).
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["settings"] }),
         qc.invalidateQueries({ queryKey: ["games"] }),
         qc.invalidateQueries({ queryKey: ["game-status"] }),
         qc.invalidateQueries({ queryKey: ["mods"] }),
       ]);
-    } catch (e) {
-      setErr(errorText(e));
-    } finally {
+      setDraft(null);
       setSaving(false);
     }
   }
@@ -272,10 +276,12 @@ export default function Settings() {
       setBusyDir(game.id);
       await api.setModsDir(game.id, path);
       await Promise.all([
+        qc.invalidateQueries({ queryKey: ["settings"] }),
         qc.invalidateQueries({ queryKey: ["games"] }),
         qc.invalidateQueries({ queryKey: ["game-status"] }),
         qc.invalidateQueries({ queryKey: ["mods"] }),
       ]);
+      setDraft(null);
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -289,10 +295,12 @@ export default function Settings() {
     try {
       await api.setModsDir(id, null);
       await Promise.all([
+        qc.invalidateQueries({ queryKey: ["settings"] }),
         qc.invalidateQueries({ queryKey: ["games"] }),
         qc.invalidateQueries({ queryKey: ["game-status"] }),
         qc.invalidateQueries({ queryKey: ["mods"] }),
       ]);
+      setDraft(null);
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -511,7 +519,7 @@ export default function Settings() {
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between gap-3">
               <span className="text-muted">Версия</span>
-              <span className="font-mono">0.1.0</span>
+              <span className="font-mono">{APP_VERSION}</span>
             </div>
             <div className="flex items-start gap-2 rounded-lg border border-line bg-panel-2/50 p-3 text-muted">
               <Info className="mt-0.5 size-4 shrink-0 text-accent-2" />

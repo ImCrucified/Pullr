@@ -183,7 +183,7 @@ export default function BannerPanel({ game, uid, stats, banner }: { game: GameId
             <Stat label="Всего круток" value={banner.total} />
             <Stat label={stats.topLabel} value={<span className="text-warn">{banner.topCount}</span>} hint={`Доля: ${rate(banner.topCount)}`} />
             <Stat label={stats.midLabel} value={<span className="text-violet-300">{banner.midCount}</span>} hint={`Доля: ${rate(banner.midCount)}`} />
-            <Stat label="Средний гарант" value={banner.avgTopPity !== null ? banner.avgTopPity.toFixed(1) : "—"} />
+            <Stat label={`В среднем круток до ${stats.topLabel}`} value={banner.avgTopPity !== null ? banner.avgTopPity.toFixed(1) : "—"} />
             {banner.hasFiftyFifty && (
               <Stat
                 label={odds}
@@ -271,7 +271,7 @@ export default function BannerPanel({ game, uid, stats, banner }: { game: GameId
                     <td className="hidden px-2 py-1.5 text-xs text-muted md:table-cell">{r.itemType ?? ""}</td>
                     <td className={cn("px-2 py-1.5 text-xs tabular-nums", rankClass(r.rank, stats))}>{rankLabel(r.rank, game)}</td>
                     <td className="px-2 py-1.5 text-xs tabular-nums text-muted">{r.pity || ""}</td>
-                    <td className="px-5 py-1.5 text-right text-xs text-muted tabular-nums">{formatPullTime(r.time)}</td>
+                    <td className="whitespace-nowrap px-5 py-1.5 text-right text-xs text-muted tabular-nums">{formatPullTime(r.time)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,5 +1,5 @@
 // Карточка установленного мода — общая для Библиотеки и страницы персонажа.
-import { Download, FolderOpen, Power, Trash2 } from "lucide-react";
+import { Download, FolderOpen, Keyboard, Layers, Power, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge, CharAvatar } from "./ui";
 import { AutoImage, isRemoteUrl } from "./RemoteImage";
@@ -49,8 +49,8 @@ function IconBtn({ title, onClick, danger, children }: { title: string; onClick:
 }
 
 export default function ModCard({
-  mod, charName, charIcon, charHiRes, conflicted, updating, busy,
-  onOpen, onToggle, onOpenFolder, onUpdate, onDelete,
+  mod, charName, charIcon, charHiRes, conflicted, updating, busy, variants,
+  onOpen, onToggle, onOpenFolder, onKeys, onUpdate, onDelete, onAuthor,
 }: {
   mod: InstalledMod;
   charName?: string | null;
@@ -62,8 +62,14 @@ export default function ModCard({
   onOpen?: () => void;
   onToggle: (enabled: boolean) => void;
   onOpenFolder?: () => void;
+  /** Opens the key bindings of the mod; the button shows only for mods that have them. */
+  onKeys?: () => void;
   onUpdate?: () => void;
   onDelete?: () => void;
+  /** Several files of one GameBanana mod: the button opens the file list. */
+  variants?: { total: number; active: number; onOpen: () => void };
+  /** Makes the author name a link to the author page. */
+  onAuthor?: () => void;
 }) {
   return (
     <div
@@ -100,7 +106,18 @@ export default function ModCard({
             ) : (
               <span className="truncate">Без персонажа</span>
             )}
-            {mod.author && <span className="truncate before:mr-1.5 before:content-['·']">{mod.author}</span>}
+            {mod.author && (onAuthor ? (
+              <button
+                type="button"
+                title="Все моды автора"
+                onClick={(e) => { e.stopPropagation(); onAuthor(); }}
+                className="min-w-0 truncate before:mr-1.5 before:content-['·'] hover:text-accent-2 cursor-pointer"
+              >
+                <span className="hover:underline">{mod.author}</span>
+              </button>
+            ) : (
+              <span className="truncate before:mr-1.5 before:content-['·']">{mod.author}</span>
+            ))}
           </div>
         </div>
         <div className="mt-auto flex items-center gap-2 border-t border-line/70 pt-2.5">
@@ -120,6 +137,26 @@ export default function ModCard({
           </button>
           <span className={cn("text-xs font-medium", mod.enabled ? "text-text" : "text-muted")}>{mod.enabled ? "Включён" : "Выключен"}</span>
           <div className="ml-auto flex items-center gap-1.5">
+            {variants && variants.total > 1 && (
+              <button
+                type="button"
+                title={`Файлов: ${variants.total} (включено: ${variants.active})`}
+                aria-label={`Файлы мода: ${variants.total}`}
+                onClick={(e) => { e.stopPropagation(); variants.onOpen(); }}
+                className={cn(
+                  "flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-semibold tabular-nums transition-colors cursor-pointer",
+                  variants.active > 1
+                    ? "border-accent/60 bg-accent/12 text-accent hover:border-accent"
+                    : "border-line bg-bg/60 text-muted hover:border-accent hover:text-text",
+                )}
+              >
+                <Layers className="size-4" />
+                {variants.total}
+              </button>
+            )}
+            {onKeys && mod.keyCount > 0 && (
+              <IconBtn title={`Клавиши мода (${mod.keyCount})`} onClick={onKeys}><Keyboard className="size-4" /></IconBtn>
+            )}
             {onOpenFolder && (
               <IconBtn title="Открыть папку мода" onClick={onOpenFolder}><FolderOpen className="size-4" /></IconBtn>
             )}

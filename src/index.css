@@ -26,6 +26,11 @@ html, body, #root {
   height: 100%;
 }
 
+/* native controls (select popups, scrollbars, date pickers) in the dark theme */
+html {
+  color-scheme: dark;
+}
+
 body {
   margin: 0;
   background:

@@ -1,38 +1,165 @@
-// Перебинд клавиши мода: выбираем место в .ini, нажимаем новую клавишу.
-import { useEffect, useState } from "react";
+// Клавиши мода: список биндов из .ini, смена клавиши и выключение отдельных биндов.
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Keyboard, Pencil } from "lucide-react";
 import { api } from "../api";
 import { Button, Modal, Spinner } from "./ui";
 import { cn, errorText } from "../lib/utils";
 import type { GameId, InstalledMod, KeySite } from "../types";
 
-/** Map a KeyboardEvent to a 3DMigoto key string, e.g. "ctrl alt vk_f5" / "no_modifiers x". */
+const CODE_TO_VK: Record<string, string> = {
+  Enter: "vk_return", NumpadEnter: "vk_return", Escape: "vk_escape", Tab: "vk_tab", Space: "vk_space",
+  Backspace: "vk_back", Delete: "vk_delete", Insert: "vk_insert", Home: "vk_home", End: "vk_end",
+  PageUp: "vk_prior", PageDown: "vk_next", CapsLock: "vk_capital", Pause: "vk_pause", ScrollLock: "vk_scroll",
+  PrintScreen: "vk_snapshot", ContextMenu: "vk_apps", NumLock: "vk_numlock",
+  Semicolon: "vk_oem_1", Slash: "vk_oem_2", Backquote: "vk_oem_3", BracketLeft: "vk_oem_4", Backslash: "vk_oem_5",
+  BracketRight: "vk_oem_6", Quote: "vk_oem_7", Equal: "vk_oem_plus", Minus: "vk_oem_minus", Comma: "vk_oem_comma",
+  Period: "vk_oem_period", IntlBackslash: "vk_oem_102",
+  NumpadAdd: "vk_add", NumpadSubtract: "vk_subtract", NumpadMultiply: "vk_multiply", NumpadDivide: "vk_divide",
+  NumpadDecimal: "vk_decimal",
+};
+
+/**
+ * Map a KeyboardEvent to a 3DMigoto key string, e.g. "ctrl alt vk_f5" / "no_modifiers x".
+ * Uses the physical key (`code`), so the keyboard layout and Shift do not change the result.
+ */
 export function keyEventToMigoto(e: KeyboardEvent): string | null {
-  const k = e.key;
-  if (["Control", "Alt", "Shift", "Meta"].includes(k)) return null;
+  const c = e.code;
+  if (/^(Control|Alt|Shift|Meta|OS)(Left|Right)?$/.test(c) || ["Control", "Alt", "Shift", "Meta"].includes(e.key)) return null;
   let name: string | null = null;
-  if (/^F([1-9]|1\d|2[0-4])$/.test(k)) name = `vk_${k.toLowerCase()}`;
-  else if (k.startsWith("Arrow")) name = `vk_${k.slice(5).toLowerCase()}`;
-  else if (e.code.startsWith("Numpad")) {
-    const c = e.code.slice(6);
-    const map: Record<string, string> = { Add: "add", Subtract: "subtract", Multiply: "multiply", Divide: "divide", Decimal: "decimal" };
-    name = `vk_numpad${map[c] ?? c.toLowerCase()}`;
-  } else if (/^[a-z0-9]$/i.test(k)) name = k.toLowerCase();
-  else if (/^Key[A-Z]$/.test(e.code)) name = e.code.slice(3).toLowerCase();
-  else if (/^Digit\d$/.test(e.code)) name = e.code.slice(5);
-  else {
-    const map: Record<string, string> = {
-      Enter: "vk_return", Escape: "vk_escape", Tab: "vk_tab", " ": "vk_space", Backspace: "vk_back",
-      Delete: "vk_delete", Insert: "vk_insert", Home: "vk_home", End: "vk_end", PageUp: "vk_prior", PageDown: "vk_next",
-    };
-    name = map[k] ?? null;
-  }
+  if (/^Key[A-Z]$/.test(c)) name = c.slice(3).toLowerCase();
+  else if (/^Digit\d$/.test(c)) name = c.slice(5);
+  else if (/^F([1-9]|1\d|2[0-4])$/.test(c)) name = `vk_${c.toLowerCase()}`;
+  else if (c.startsWith("Arrow")) name = `vk_${c.slice(5).toLowerCase()}`;
+  else if (/^Numpad\d$/.test(c)) name = `vk_numpad${c.slice(6)}`;
+  else name = CODE_TO_VK[c] ?? null;
   if (!name) return null;
   const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift"].filter(Boolean) as string[];
   return mods.length ? `${mods.join(" ")} ${name}` : `no_modifiers ${name}`;
 }
 
-const normKey = (s: string) => s.toLowerCase().replace(/no_modifiers/g, "").replace(/\s+/g, " ").trim();
+const PUNCT_VK: Record<string, string> = {
+  ";": "vk_oem_1", "/": "vk_oem_2", "`": "vk_oem_3", "[": "vk_oem_4", "\\": "vk_oem_5", "]": "vk_oem_6",
+  "'": "vk_oem_7", "=": "vk_oem_plus", "-": "vk_oem_minus", ",": "vk_oem_comma", ".": "vk_oem_period",
+};
+
+/** Same comparable form as the backend's `normalize_key`. */
+export function normKey(raw: string): string {
+  const mods: string[] = [];
+  const keys: string[] = [];
+  for (const t of raw.toLowerCase().split(/\s+/).filter(Boolean)) {
+    if (/^no_(modifiers|ctrl|alt|shift)$/.test(t)) continue;
+    if (t === "ctrl" || t === "alt" || t === "shift") { if (!mods.includes(t)) mods.push(t); continue; }
+    keys.push(PUNCT_VK[t] ?? (/^vk_[lr]?control$/.test(t) ? "ctrl" : t));
+  }
+  mods.sort((a, b) => ["ctrl", "alt", "shift"].indexOf(a) - ["ctrl", "alt", "shift"].indexOf(b));
+  return [...mods, ...keys].join(" ");
+}
+
+const VK_NAMES: Record<string, string> = {
+  return: "Enter", escape: "Esc", tab: "Tab", space: "Space", back: "Backspace", delete: "Del", insert: "Ins",
+  home: "Home", end: "End", prior: "PgUp", next: "PgDn", up: "↑", down: "↓", left: "←", right: "→",
+  oem_1: ";", oem_2: "/", oem_3: "`", oem_4: "[", oem_5: "\\", oem_6: "]", oem_7: "'",
+  oem_plus: "=", oem_minus: "-", oem_comma: ",", oem_period: ".", add: "Num +", subtract: "Num −",
+  multiply: "Num *", divide: "Num /", decimal: "Num .", lbutton: "ЛКМ", rbutton: "ПКМ", mbutton: "СКМ",
+  lshift: "Left Shift", rshift: "Right Shift", lcontrol: "Left Ctrl", rcontrol: "Right Ctrl", lmenu: "Left Alt", rmenu: "Right Alt",
+  capital: "Caps Lock", pause: "Pause", scroll: "Scroll Lock", snapshot: "PrtSc", apps: "Menu", numlock: "Num Lock",
+  oem_102: "\\", xbutton1: "Мышь 4", xbutton2: "Мышь 5",
+};
+
+/** "no_modifiers ctrl VK_F5" -> ["Ctrl", "F5"]. */
+function keyCaps(raw: string): string[] {
+  return raw
+    .split(/\s+/)
+    .filter((t) => t && !/^no_/i.test(t))
+    .map((t) => {
+      const l = t.toLowerCase();
+      if (l === "ctrl" || l === "alt" || l === "shift") return l[0].toUpperCase() + l.slice(1);
+      const vk = l.startsWith("vk_") ? l.slice(3) : null;
+      if (vk !== null) {
+        if (VK_NAMES[vk]) return VK_NAMES[vk];
+        if (/^f\d+$/.test(vk)) return vk.toUpperCase();
+        if (vk.startsWith("numpad")) return `Num ${vk.slice(6)}`;
+        return vk.toUpperCase();
+      }
+      if (l.startsWith("xb_")) return `Геймпад ${t.slice(3)}`;
+      return t.length === 1 ? t.toUpperCase() : t;
+    });
+}
+
+function Keys({ raw, muted }: { raw: string; muted?: boolean }) {
+  const caps = keyCaps(raw);
+  if (!caps.length) return <span className="text-xs text-muted">не задана</span>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {caps.map((c, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span className="text-[11px] text-muted">+</span>}
+          <kbd
+            className={cn(
+              "min-w-7 rounded-md border border-b-2 px-1.5 py-0.5 text-center font-mono text-[12px] font-semibold",
+              muted ? "border-line bg-panel-2/50 text-muted line-through" : "border-line bg-panel-2 text-text",
+            )}
+          >
+            {c}
+          </kbd>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+/** "KeySwapOutfit" -> "Outfit", "Key.4" -> "4"; a bare "Key" falls back to the variable name. */
+function sectionLabel(s: KeySite): string {
+  const clean = (x: string) =>
+    x.replace(/^[._\s-]+/, "").replace(/[_.-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\s+/g, " ").trim();
+  let name = clean(s.section.replace(/^key/i, ""));
+  const noSwap = clean(name.replace(/^swap/i, ""));
+  if (noSwap) name = noSwap;
+  if ((!name || /^\d+$/.test(name)) && s.variable) name = clean(s.variable.replace(/^swap/i, "")) || name;
+  name = name || s.section;
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+const plural = (n: number, one: string, few: string, many: string) => {
+  const m10 = n % 10, m100 = n % 100;
+  return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
+};
+
+/** What pressing the key does, in words: "переключает 10 вариантов", "пока зажата"... */
+function actionText(s: KeySite): string | null {
+  const parts: string[] = [];
+  const a = s.action ?? "activate";
+  if (a === "cycle") {
+    parts.push(s.states && s.states > 1 ? `переключает ${s.states} ${plural(s.states, "вариант", "варианта", "вариантов")} по кругу` : "переключает вариант");
+  } else if (a === "toggle") parts.push("включает / выключает");
+  else if (a === "hold") parts.push("работает, пока зажата");
+  if (s.field === "back") parts.push("назад по списку");
+  if (s.conditional) parts.push("когда персонаж на экране");
+  return parts.length ? parts.join(" · ") : null;
+}
+
+const siteId = (s: KeySite) => `${s.iniPath}:${s.line}`;
+
+function Switch({ on, disabled, onChange, label }: { on: boolean; disabled?: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={() => onChange(!on)}
+      className={cn(
+        "relative h-6 w-11 shrink-0 rounded-full border transition-colors cursor-pointer disabled:opacity-50",
+        on ? "border-accent bg-accent" : "border-line bg-panel-2",
+      )}
+    >
+      <span className={cn("absolute top-0.5 size-4.5 rounded-full shadow transition-all", on ? "left-[22px] bg-on-accent" : "left-0.5 bg-white/80")} />
+    </button>
+  );
+}
 
 export default function RebindModal({
   game, mod, siblings, onClose,
@@ -43,105 +170,162 @@ export default function RebindModal({
     queryFn: () => api.conflictKeySites(game, mod!.id),
     enabled: !!mod,
   });
-  const [site, setSite] = useState<KeySite | null>(null);
-  const [capturing, setCapturing] = useState(false);
-  const [value, setValue] = useState<string | null>(null);
+  /** Row being rebound and the captured value (null while waiting for a key press). */
+  const [editing, setEditing] = useState<{ id: string; value: string | null } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [warn, setWarn] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => { setSite(null); setValue(null); setWarn(null); setErr(null); setCapturing(false); }, [mod?.id]);
+  useEffect(() => { setEditing(null); setWarn(null); setErr(null); }, [mod?.id]);
 
+  const capturing = editing !== null && editing.value === null;
   useEffect(() => {
     if (!capturing) return;
     const h = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "Escape") { setCapturing(false); return; }
+      if (e.key === "Escape") { setEditing(null); return; }
       const v = keyEventToMigoto(e);
-      if (!v) return;
-      setValue(v);
-      setCapturing(false);
+      if (v) setEditing((cur) => (cur ? { ...cur, value: v } : cur));
     };
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   }, [capturing]);
 
-  // warn if another enabled mod of the same character already uses this key
+  // Warn if another enabled mod (same character for character pages) already uses the new key.
+  const newValue = editing?.value ?? null;
   useEffect(() => {
     setWarn(null);
-    if (!value || !mod) return;
+    if (!newValue || !mod) return;
     let dead = false;
-    const others = siblings.filter((m) => m.id !== mod.id && m.enabled);
+    const want = normKey(newValue);
+    const own = (sitesQ.data ?? []).filter((x) => siteId(x) !== editing?.id && !x.disabled && normKey(x.raw) === want);
+    const others = siblings.filter((m) => m.id !== mod.id && m.enabled && m.keyCount > 0);
     Promise.all(others.map((m) => api.conflictKeySites(game, m.id).then((s) => [m, s] as const).catch(() => [m, [] as KeySite[]] as const)))
       .then((res) => {
         if (dead) return;
-        const hit = res.filter(([, s]) => s.some((x) => normKey(x.normalized || x.raw) === normKey(value)));
-        if (hit.length) setWarn(`Эта клавиша уже используется: ${hit.map(([m]) => m.name).join(", ")}`);
+        const hit = res.filter(([, s]) => s.some((x) => !x.disabled && normKey(x.raw) === want)).map(([m]) => m.name);
+        const where = [
+          ...(own.length ? [`в этом же моде (${own.map(sectionLabel).join(", ")})`] : []),
+          ...hit,
+        ];
+        if (where.length) setWarn(`Эта клавиша уже занята: ${where.join("; ")}. Нажатие сработает в обоих местах.`);
       });
     return () => { dead = true; };
-  }, [value, mod, siblings, game]);
+  }, [newValue, mod, siblings, game, sitesQ.data, editing?.id]);
 
-  async function apply() {
-    if (!mod || !site || !value) return;
-    setBusy(true);
+  async function run(id: string, action: () => Promise<void>) {
+    setBusy(id);
     setErr(null);
     try {
-      await api.rebindKey(game, mod.id, site.iniPath, site.line, value);
-      await qc.invalidateQueries({ queryKey: ["conflicts", game] });
+      await action();
       await qc.invalidateQueries({ queryKey: ["key-sites", game] });
-      onClose();
+      await qc.invalidateQueries({ queryKey: ["conflicts", game] });
     } catch (e) {
       setErr(errorText(e));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
+
+  const save = (s: KeySite) =>
+    newValue && run(siteId(s), async () => {
+      await api.rebindKey(game, mod!.id, s.iniPath, s.line, newValue);
+      setEditing(null);
+    });
+  const toggle = (s: KeySite, enabled: boolean) =>
+    run(siteId(s), () => api.setKeyEnabled(game, mod!.id, s.iniPath, s.line, enabled));
+
+  const sites = useMemo(() => sitesQ.data ?? [], [sitesQ.data]);
+  const multiFile = new Set(sites.map((s) => s.iniPath)).size > 1;
 
   return (
     <Modal
       open={!!mod}
-      onClose={onClose}
-      title={mod ? `Перебиндить: ${mod.name}` : "Перебиндить"}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>Отмена</Button>
-          <Button variant="primary" onClick={() => void apply()} loading={busy} disabled={!site || !value}>Применить</Button>
-        </>
-      }
+      onClose={() => !capturing && onClose()}
+      wide
+      title={mod ? `Клавиши: ${mod.name}` : "Клавиши"}
+      footer={<Button variant="ghost" onClick={onClose} disabled={busy !== null}>Готово</Button>}
     >
       {sitesQ.isLoading ? (
         <div className="flex justify-center py-6"><Spinner /></div>
       ) : sitesQ.isError ? (
         <div className="text-sm text-danger">{errorText(sitesQ.error)}</div>
-      ) : (sitesQ.data ?? []).length === 0 ? (
-        <div className="text-sm text-muted">В этом моде не найдено клавиш для перебинда.</div>
+      ) : sites.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 py-6 text-sm text-muted">
+          <Keyboard className="size-6" /> В этом моде нет клавиш.
+        </div>
       ) : (
         <div className="space-y-3">
-          <div className="text-xs text-muted">Выберите клавишу мода:</div>
-          <div className="space-y-1.5">
-            {sitesQ.data!.map((s) => (
-              <button
-                key={`${s.iniPath}:${s.line}`}
-                type="button"
-                onClick={() => setSite(s)}
-                className={cn(
-                  "w-full rounded-lg border p-2 text-left text-xs cursor-pointer",
-                  site === s ? "border-accent bg-accent/10" : "border-line bg-panel-2/60 hover:border-accent/60",
-                )}
-              >
-                <div className="font-medium break-all">[{s.section}] {s.field} = {s.raw}</div>
-                <div className="text-muted break-all">{s.iniPath}:{s.line}</div>
-              </button>
-            ))}
+          <p className="text-xs text-muted">
+            Выключенная клавиша просто перестаёт работать, остальное в моде остаётся как есть. Изменения подхватятся
+            после перезагрузки модов в игре (F10) или перезапуска.
+          </p>
+          <div className="space-y-2">
+            {sites.map((s) => {
+              const id = siteId(s);
+              const isEditing = editing?.id === id;
+              return (
+                <div
+                  key={id}
+                  className={cn(
+                    "rounded-xl border p-3 transition-colors",
+                    isEditing ? "border-accent bg-accent/10" : "border-line bg-panel-2/60",
+                  )}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className={cn("truncate text-sm font-semibold", s.disabled && "text-muted")} title={`[${s.section}] ${s.field} — ${s.iniPath}:${s.line}`}>
+                        {sectionLabel(s)}
+                      </div>
+                      <div className="truncate text-[11px] text-muted">
+                        {s.disabled ? "выключена" : actionText(s) ?? "срабатывает при нажатии"}
+                        {multiFile && <span title={s.iniPath}> · {s.iniPath}</span>}
+                      </div>
+                    </div>
+                    {isEditing ? (
+                      editing.value ? (
+                        <Keys raw={editing.value} />
+                      ) : (
+                        <span className="animate-pulse text-xs text-accent">Нажмите клавишу… Esc — отмена</span>
+                      )
+                    ) : (
+                      <Keys raw={s.raw} muted={s.disabled} />
+                    )}
+                    {isEditing ? (
+                      <div className="flex items-center gap-1.5">
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(null)} disabled={busy === id}>Отмена</Button>
+                        <Button size="sm" variant="primary" onClick={() => void save(s)} loading={busy === id} disabled={!editing.value}>
+                          Сохранить
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => { setErr(null); setEditing({ id, value: null }); }}
+                          disabled={busy !== null || capturing}
+                          title="Назначить другую клавишу"
+                        >
+                          <Pencil className="size-3.5" /> Изменить
+                        </Button>
+                        <Switch
+                          on={!s.disabled}
+                          disabled={busy !== null || capturing}
+                          onChange={(v) => void toggle(s, v)}
+                          label={s.disabled ? "Включить клавишу" : "Выключить клавишу"}
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {isEditing && warn && (
+                    <div className="mt-2 rounded-lg border border-warn/40 bg-warn/10 p-2 text-xs text-warn">{warn}</div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" onClick={() => setCapturing(true)} disabled={!site}>
-              {capturing ? "Нажмите клавишу… (Esc — отмена)" : "Захватить клавишу"}
-            </Button>
-            {value && <code className="rounded bg-panel-2 px-2 py-1 text-xs">{value}</code>}
-          </div>
-          {warn && <div className="rounded-lg border border-warn/40 bg-warn/10 p-2 text-xs text-warn">{warn}</div>}
           {err && <div className="text-sm text-danger break-words">{err}</div>}
         </div>
       )}

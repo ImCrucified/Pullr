@@ -91,8 +91,8 @@ pub struct GameStatus {
     pub message: Option<String>,
 }
 
-#[tauri::command]
-pub fn game_status(state: State<'_, AppState>, game: GameId) -> GameStatus {
+#[tauri::command(async)]
+pub fn game_status(state: State<'_, AppState>, game: GameId) -> CmdResult<GameStatus> {
     let settings = state.settings.lock().unwrap().clone();
     let root = xxmi_root(&settings);
     let def = game_def(game);
@@ -120,17 +120,17 @@ pub fn game_status(state: State<'_, AppState>, game: GameId) -> GameStatus {
             })
             .err()
     };
-    GameStatus {
+    Ok(GameStatus {
         mods_dir: mods_dir.map(|dir| dir.to_string_lossy().into_owned()),
         mods_dir_exists,
         importer_enabled,
         can_install: mods_dir_exists,
         can_launch: message.is_none(),
         message,
-    }
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_games(state: State<'_, AppState>) -> CmdResult<Vec<GameInfo>> {
     let settings = state.settings.lock().unwrap().clone();
     let root = xxmi_root(&settings);
@@ -166,9 +166,36 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> CmdResult<()> {
-    *state.settings.lock().unwrap() = settings;
-    state.save_settings().map_err(err)
+pub fn save_settings(app: tauri::AppHandle, state: State<'_, AppState>, settings: Settings) -> CmdResult<()> {
+    let folders_changed = {
+        let mut current = state.settings.lock().unwrap();
+        let changed = current.xxmi_path != settings.xxmi_path || current.mods_dirs != settings.mods_dirs;
+        *current = settings;
+        changed
+    };
+    state.save_settings().map_err(err)?;
+    if folders_changed {
+        // Another XXMI folder or custom Mods folder: watch it and let the UI load its previews.
+        allow_mod_previews(&app);
+        crate::library::start_watcher(app);
+    }
+    Ok(())
+}
+
+/// Lets the webview show preview images from every known Mods folder (the asset scope
+/// in tauri.conf.json covers only the default XXMI location).
+pub fn allow_mod_previews(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let state = app.state::<AppState>();
+    let settings = state.settings.lock().unwrap().clone();
+    let scope = app.asset_protocol_scope();
+    for game in GameId::ALL {
+        if let Some(dir) = mods_dir_from(&settings, game) {
+            if let Err(error) = scope.allow_directory(&dir, true) {
+                log::warn!("Не удалось открыть доступ к превью в {}: {error}", dir.display());
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -188,6 +215,7 @@ pub fn set_mods_dir(app: tauri::AppHandle, state: State<'_, AppState>, game: Gam
         }
     }
     state.save_settings().map_err(err)?;
+    allow_mod_previews(&app);
     // Re-watch so a newly chosen folder is tracked without restarting the app.
     crate::library::start_watcher(app);
     Ok(())
@@ -490,8 +518,8 @@ pub async fn launch_game(state: State<'_, AppState>, game: GameId, modded: Optio
     spawn_game_exe(exe, app_id)
 }
 
-#[tauri::command]
-pub fn detect_launch(state: State<'_, AppState>, game: GameId) -> LaunchInfo {
+#[tauri::command(async)]
+pub fn detect_launch(state: State<'_, AppState>, game: GameId) -> CmdResult<LaunchInfo> {
     let settings = state.settings.lock().unwrap().clone();
     let config = launch_config(&settings, game);
     let steam = detected_steam_game(&config, game)
@@ -500,7 +528,7 @@ pub fn detect_launch(state: State<'_, AppState>, game: GameId) -> LaunchInfo {
         steam::account_launch_options(steam_app_id(&config, steam.as_ref()));
     let game_exe = resolve_game_exe(&settings, &config, game, steam.as_ref())
         .map(|path| path.to_string_lossy().into_owned());
-    LaunchInfo {
+    Ok(LaunchInfo {
         steam_found: steam.is_some(),
         steam,
         steam_account,
@@ -509,7 +537,7 @@ pub fn detect_launch(state: State<'_, AppState>, game: GameId) -> LaunchInfo {
         launch_options,
         game_exe,
         recommended_launch_options: recommended_options(&settings, game),
-    }
+    })
 }
 
 #[tauri::command]

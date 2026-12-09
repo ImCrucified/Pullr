@@ -23,8 +23,9 @@ pub fn strip_disabled(name: &str) -> String {
     if !is_disabled_name(name) {
         return name.to_string();
     }
+    // Only the separator we (or XXMI tools) add: "DISABLED__Foo" is the folder "_Foo".
     let rest = &name[8..];
-    rest.trim_start_matches(|c| c == '_' || c == ' ' || c == '-').to_string()
+    rest.strip_prefix(['_', ' ', '-']).unwrap_or(rest).to_string()
 }
 
 pub fn read_meta(mod_path: &Path) -> ModMeta {
@@ -39,21 +40,29 @@ pub fn write_meta(mod_path: &Path, meta: &ModMeta) -> std::io::Result<()> {
     std::fs::write(mod_path.join(META_FILE), s)
 }
 
-/// (total mods, enabled mods) — top-level folders only.
+/// (total mods, enabled mods) — top-level folders; files of one GameBanana mod count once,
+/// as in the app's library (on if any of its files is on).
 pub fn count_mods(dir: &Path) -> (usize, usize) {
-    let mut total = 0;
-    let mut enabled = 0;
+    let mut total = std::collections::HashSet::new();
+    let mut enabled = std::collections::HashSet::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
-            if e.path().is_dir() {
-                total += 1;
-                if !is_disabled_name(&e.file_name().to_string_lossy()) {
-                    enabled += 1;
-                }
+            let path = e.path();
+            if !path.is_dir() {
+                continue;
             }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let key = match read_meta(&path).gb_id {
+                Some(gb_id) => format!("gb:{gb_id}"),
+                None => format!("id:{}", strip_disabled(&name)),
+            };
+            if !is_disabled_name(&name) {
+                enabled.insert(key.clone());
+            }
+            total.insert(key);
         }
     }
-    (total, enabled)
+    (total.len(), enabled.len())
 }
 
 /// Locate a mod folder by stable id (enabled or disabled variant).
@@ -125,7 +134,8 @@ fn read_external_meta(mod_path: &Path, file: &str) -> ExternalMeta {
         .unwrap_or_default()
 }
 
-fn write_updated_meta(mod_path: &Path, meta: &ModMeta) -> CmdResult<()> {
+/// Writes `.gachamods.json`, keeping a custom `imagePath` set by other tools.
+pub fn write_updated_meta(mod_path: &Path, meta: &ModMeta) -> CmdResult<()> {
     let Some(image_path) = read_external_meta(mod_path, META_FILE).image_path else {
         return write_meta(mod_path, meta).map_err(err);
     };
@@ -176,11 +186,22 @@ fn preview_priority(path: &Path) -> Option<u8> {
             && extension_is(path, &["png", "jpg", "jpeg", "webp", "gif"]))
     {
         Some(0)
-    } else if extension_is(path, &["png", "jpg", "jpeg"]) {
+    } else if extension_is(path, &["png", "jpg", "jpeg"]) && !looks_like_texture(&name) {
         Some(1)
     } else {
         None
     }
+}
+
+/// Mod textures (normal / diffuse / light maps...) are often plain .png/.jpg next to the ini;
+/// they are not previews.
+fn looks_like_texture(name: &str) -> bool {
+    const PARTS: &[&str] = &[
+        "normal", "diffuse", "lightmap", "light_map", "materialmap", "material_map", "mask",
+        "albedo", "specular", "metallic", "roughness", "emission", "emissive", "texture", "tex_",
+        "_d.", "_n.", "_lm.", "_mm.", "ramp", "shadow",
+    ];
+    PARTS.iter().any(|part| name.contains(part))
 }
 
 fn scan_mod(mod_path: &Path) -> Option<InstalledMod> {
@@ -229,6 +250,8 @@ fn scan_mod(mod_path: &Path) -> Option<InstalledMod> {
         }
     }
 
+    // A random image from the folder is only a guess: the GameBanana thumbnail is better.
+    let fallback_preview = fallback_preview.filter(|(priority, _)| *priority == 0 || meta.thumbnail_url.is_none());
     let preview = explicit_preview
         .or_else(|| fallback_preview.map(|(_, path)| path))
         .and_then(|path| std::path::absolute(path).ok())
@@ -245,13 +268,16 @@ fn scan_mod(mod_path: &Path) -> Option<InstalledMod> {
             .gb_id
             .or_else(|| external.url.as_deref().and_then(gamebanana_id)),
         gb_file_id: meta.gb_file_id,
+        gb_file_name: meta.gb_file_name,
         author: meta.author,
+        author_id: meta.author_id,
         installed_at: meta.installed_at,
         gb_date_modified: meta.gb_date_modified,
         preview,
         thumbnail_url: meta.thumbnail_url,
         has_update: false,
         ini_count,
+        key_count: if ini_count > 0 { crate::conflicts::mod_key_count(mod_path) } else { 0 },
         size_bytes,
     })
 }
@@ -354,7 +380,7 @@ pub fn start_watcher(app: AppHandle) {
     });
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_mods(state: State<'_, AppState>, game: GameId) -> CmdResult<Vec<InstalledMod>> {
     let Some(mods_dir) = games::mods_dir(&state, game) else {
         return Ok(Vec::new());
@@ -371,10 +397,9 @@ pub fn list_mods(state: State<'_, AppState>, game: GameId) -> CmdResult<Vec<Inst
         .map_err(err)?;
     let remote_dates: HashMap<String, i64> = rows.collect::<Result<_, _>>().map_err(err)?;
     for m in &mut mods {
-        m.has_update = remote_dates
-            .get(&m.id)
-            .zip(m.gb_date_modified)
-            .is_some_and(|(&remote, installed)| remote > installed);
+        m.has_update = remote_dates.get(&m.id).is_some_and(|&remote| {
+            install::is_newer(remote, m.gb_date_modified.or(m.installed_at))
+        });
     }
     Ok(mods)
 }
@@ -402,7 +427,7 @@ fn require_mod_path(mods_dir: &Path, mod_id: &str) -> CmdResult<PathBuf> {
     find_mod_path(mods_dir, mod_id).ok_or_else(|| format!("Мод «{mod_id}» не найден"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_mod(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -413,6 +438,18 @@ pub fn delete_mod(
     let path = require_mod_path(&mods_dir, &mod_id)?;
     trash::delete(path)
         .map_err(|error| format!("Не удалось переместить мод в корзину: {error}"))?;
+    {
+        let db = state.db();
+        if let Err(error) = db.execute(
+            "DELETE FROM update_state WHERE game = ?1 AND mod_id = ?2",
+            rusqlite::params![game.as_str(), mod_id],
+        ) {
+            log::warn!("Не удалось очистить состояние обновлений мода {mod_id}: {error}");
+        }
+        if let Err(error) = profiles::save_active_enabled_mods(&db, game, &mods_dir) {
+            log::warn!("Не удалось обновить активный профиль: {error}");
+        }
+    }
     emit_mods_changed(&app, game);
     Ok(())
 }
@@ -594,6 +631,7 @@ fn write_gamebanana_link(
     meta.gb_id = Some(summary.id);
     meta.name.get_or_insert_with(|| summary.name.clone());
     meta.author.clone_from(&summary.author);
+    meta.author_id = summary.author_id;
     meta.thumbnail_url.clone_from(&summary.thumbnail);
     meta.gb_date_modified = Some(summary.date_modified);
     meta.character = normalize_character(meta.character)
@@ -914,10 +952,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn count_mods_counts_files_of_one_mod_once() {
+        let mods = tempfile::tempdir().unwrap();
+        for (folder, gb_id) in [("Skin", Some(7)), ("DISABLED_Skin — Alt", Some(7)), ("Local", None), ("DISABLED_Other", None)] {
+            let dir = mods.path().join(folder);
+            std::fs::create_dir(&dir).unwrap();
+            write_meta(&dir, &ModMeta { gb_id, ..Default::default() }).unwrap();
+        }
+        assert_eq!(count_mods(mods.path()), (3, 2));
+    }
+
+    #[test]
     fn strip_disabled_prefix() {
         for folder in ["DISABLED_Foo", "DISABLED Foo", "disabledFoo", "Foo"] {
             assert_eq!(strip_disabled(folder), "Foo");
         }
+        // A folder starting with "_" keeps its id while disabled.
+        assert_eq!(strip_disabled("DISABLED__Foo"), "_Foo");
     }
 
     #[test]
@@ -988,6 +1039,7 @@ mod tests {
             id: 1,
             name: name.into(),
             author: Some("Tester".into()),
+            author_id: None,
             author_avatar: None,
             thumbnail: None,
             category_id,

@@ -3,8 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AutoLinkReport, Conflict, DownloadTask, GachaAccount, GachaDiscoverInfo, GachaImportResult,
-  GachaProgress, GachaRecordView, GachaStats, GachaSyncReport, GameId, GameInfo, GbCharacter, GameStatus, GbModDetail, GbPage, GbSort,
-  ImportCandidate, InstalledMod, KeySite, LaunchInfo, Portrait, Profile, Settings, UpdateInfo,
+  GachaProgress, GachaRecordView, GachaStats, GachaSyncReport, GameId, GameInfo, GbCharacter, GameStatus, GbMember, GbModDetail, GbPage, GbSort,
+  ImportCandidate, InstalledMod, KeySite, LaunchInfo, Portrait, Profile, RabbitFxFixReport, RabbitFxStatus, Settings, UpdateInfo,
 } from "./types";
 
 export const api = {
@@ -41,8 +41,9 @@ export const api = {
   deleteProfile: (game: GameId, profileId: string) => invoke<void>("delete_profile", { game, profileId }),
 
   // gamebanana
-  gbListMods: (game: GameId, page: number, sort: GbSort, categoryId: number | null, search: string | null) =>
-    invoke<GbPage>("gb_list_mods", { game, page, sort, categoryId, search }),
+  gbListMods: (game: GameId, page: number, sort: GbSort, categoryId: number | null, search: string | null, authorId: number | null = null) =>
+    invoke<GbPage>("gb_list_mods", { game, page, sort, categoryId, search, authorId }),
+  gbMember: (memberId: number) => invoke<GbMember>("gb_member", { memberId }),
   gbCharacters: (game: GameId) => invoke<GbCharacter[]>("gb_characters", { game }),
   gbModDetail: (gbId: number) => invoke<GbModDetail>("gb_mod_detail", { gbId }),
 
@@ -53,6 +54,8 @@ export const api = {
   clearDownloads: () => invoke<void>("clear_downloads"),
   checkUpdates: (game: GameId) => invoke<UpdateInfo[]>("check_updates", { game }),
   updateMod: (game: GameId, modId: string) => invoke<string>("update_mod", { game, modId }),
+  /** Deep link the page has not handled yet (cleared on read). */
+  takeDeepLink: () => invoke<{ game: GameId; gbId: number; fileId: number | null } | null>("take_deep_link"),
 
   // conflicts
   scanConflicts: (game: GameId, characters?: Record<string, string>) =>
@@ -60,6 +63,10 @@ export const api = {
   conflictKeySites: (game: GameId, modId: string) => invoke<KeySite[]>("conflict_key_sites", { game, modId }),
   rebindKey: (game: GameId, modId: string, iniPath: string, line: number, newValue: string) =>
     invoke<void>("rebind_key", { game, modId, iniPath, line, newValue }),
+  rabbitfxStatus: (game: GameId) => invoke<RabbitFxStatus>("rabbitfx_status", { game }),
+  rabbitfxFix: (game: GameId) => invoke<RabbitFxFixReport>("rabbitfx_fix", { game }),
+  setKeyEnabled: (game: GameId, modId: string, iniPath: string, line: number, enabled: boolean) =>
+    invoke<void>("set_key_enabled", { game, modId, iniPath, line, enabled }),
   autoLink: (game: GameId, force: boolean) => invoke<AutoLinkReport>("auto_link", { game, force }),
   characterPortraits: (game: GameId) => invoke<Portrait[]>("character_portraits", { game }),
   ignoreConflict: (game: GameId, conflictId: string, ignored: boolean) =>

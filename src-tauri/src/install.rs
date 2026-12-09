@@ -3,11 +3,13 @@ use crate::gamebanana;
 use crate::games::require_mods_dir;
 use crate::library::{
     emit_mods_changed, find_mod_path, is_disabled_name, read_meta, scan_mods, strip_disabled,
-    write_meta, META_FILE,
+    write_meta, write_updated_meta, META_FILE,
 };
-use crate::models::{err, CmdResult, DownloadStatus, DownloadTask, GameId, ModMeta, UpdateInfo};
+use crate::models::{
+    err, CmdResult, DownloadStatus, DownloadTask, GameId, GbFile, GbModDetail, ModMeta, UpdateInfo,
+};
 use crate::state::AppState;
-use futures_util::StreamExt;
+use futures_util::{stream, StreamExt};
 use once_cell::sync::Lazy;
 use reqwest::Url;
 use rusqlite::params;
@@ -334,15 +336,18 @@ pub fn install_archive(
     temp: &Path,
 ) -> CmdResult<Vec<String>> {
     let filename = archive.file_name().unwrap_or_default().to_string_lossy();
-    install_named_archive(archive, mods_dir, meta, temp, &filename)
+    install_named_archive(archive, mods_dir, meta, temp, &filename, None)
 }
 
+/// `replace`: folder of an installed mod that the (first) mod root of the archive replaces,
+/// keeping its name and enabled state. Used by updates.
 fn install_named_archive(
     archive: &Path,
     mods_dir: &Path,
     meta: ModMeta,
     temp: &Path,
     filename: &str,
+    replace: Option<&Path>,
 ) -> CmdResult<Vec<String>> {
     fs::create_dir_all(temp).map_err(err)?;
     let extracted = tempfile::tempdir_in(temp).map_err(err)?;
@@ -390,7 +395,11 @@ fn install_named_archive(
     let mut ids = Vec::new();
     for (index, name) in names.into_iter().enumerate() {
         let source = staging.path().join(index.to_string());
-        let (target, replacing) = destination(mods_dir, &name, &meta, filename, &ids)?;
+        let (target, replacing) = match replace.filter(|_| index == 0) {
+            Some(path) if path.is_dir() => (path.to_path_buf(), true),
+            Some(path) => return Err(format!("Папка обновляемого мода пропала: {}", path.display())),
+            None => destination(mods_dir, &name, &meta, filename, &ids)?,
+        };
         let backup = staging.path().join("previous");
         if replacing {
             fs::rename(&target, &backup)
@@ -444,7 +453,25 @@ fn queue_install(
     game: GameId,
     gb_id: u64,
     file_id: u64,
+    replace_mod_id: Option<String>,
 ) -> String {
+    // The same file (or the same update) already in the queue: a double click or a repeated
+    // link must not install two copies side by side.
+    {
+        let tasks = state.downloads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(task) = tasks.values().find(|task| {
+            task.game == game
+                && task.gb_id == gb_id
+                && !matches!(task.status, DownloadStatus::Done | DownloadStatus::Error)
+                && if replace_mod_id.is_some() {
+                    task.replace_mod_id == replace_mod_id
+                } else {
+                    task.replace_mod_id.is_none() && file_id != 0 && task.file_id == file_id
+                }
+        }) {
+            return task.id.clone();
+        }
+    }
     let id = Uuid::new_v4().to_string();
     let task = DownloadTask {
         id: id.clone(),
@@ -459,6 +486,7 @@ fn queue_install(
         bytes_total: 0,
         error: None,
         installed_mod_ids: Vec::new(),
+        replace_mod_id: replace_mod_id.clone(),
     };
     {
         let mut order = DOWNLOAD_ORDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -473,13 +501,22 @@ fn queue_install(
     let app = app.clone();
     let task_id = id.clone();
     tauri::async_runtime::spawn(async move {
-        match run_install(&app, &task_id, game, gb_id, file_id).await {
+        match run_install(&app, &task_id, game, gb_id, file_id, replace_mod_id).await {
             Ok(ids) => {
                 update_task(&app, &task_id, |task| {
                     task.status = DownloadStatus::Done;
                     task.progress = 1.0;
                     task.installed_mod_ids = ids;
                 });
+                // New mods are enabled: keep the active profile in step with the folder.
+                let state = app.state::<AppState>();
+                if let Some(mods_dir) = crate::games::mods_dir(&state, game) {
+                    if let Err(error) =
+                        crate::profiles::save_active_enabled_mods(&state.db(), game, &mods_dir)
+                    {
+                        log::warn!("Не удалось обновить активный профиль: {error}");
+                    }
+                }
                 emit_mods_changed(&app, game);
             }
             Err(error) => update_task(&app, &task_id, |task| {
@@ -497,18 +534,30 @@ async fn run_install(
     game: GameId,
     gb_id: u64,
     file_id: u64,
+    replace_mod_id: Option<String>,
 ) -> CmdResult<Vec<String>> {
     let state = app.state::<AppState>();
     let mods_dir = require_mods_dir(&state, game)?;
     let permit = DOWNLOAD_SLOTS.acquire().await.map_err(err)?;
     let detail = gamebanana::fetch_detail(&state, gb_id).await?;
-    let file = if file_id == 0 {
-        detail
-            .files
-            .iter()
-            .max_by_key(|file| (file.date_added, file.id))
-    } else {
+    let replace = match &replace_mod_id {
+        Some(mod_id) => {
+            let path = find_mod_path(&mods_dir, mod_id)
+                .ok_or_else(|| format!("Мод «{mod_id}» не найден"))?;
+            let previous = read_meta(&path);
+            Some((path, previous))
+        }
+        None => None,
+    };
+    let file = if file_id != 0 {
         detail.files.iter().find(|file| file.id == file_id)
+    } else {
+        let previous = replace.as_ref().map(|(_, meta)| meta);
+        update_file(
+            &detail,
+            previous.and_then(|meta| meta.gb_file_id),
+            previous.and_then(|meta| meta.gb_file_name.as_deref()),
+        )
     }
     .ok_or_else(|| format!("Файл для мода #{gb_id} не найден"))?;
 
@@ -580,23 +629,80 @@ async fn run_install(
         task.status = DownloadStatus::Extracting;
     });
 
+    let (file_id, filename) = (file.id, file.filename.clone());
     let summary = detail.summary;
+    let (replace_path, previous) = replace.unzip();
     let meta = ModMeta {
         gb_id: Some(gb_id),
-        gb_file_id: Some(file.id),
+        gb_file_id: Some(file_id),
+        gb_file_name: Some(filename.clone()),
         name: Some(summary.name),
         author: summary.author,
-        character: summary.category_name,
+        author_id: summary.author_id,
+        // An update keeps the character the user picked.
+        character: previous
+            .and_then(|meta| meta.character)
+            .or(summary.category_name),
         installed_at: Some(chrono::Utc::now().timestamp()),
         gb_date_modified: Some(summary.date_modified),
         thumbnail_url: summary.thumbnail,
     };
-    let filename = file.filename.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        install_named_archive(&archive, &mods_dir, meta, &temp, &filename)
+        install_named_archive(&archive, &mods_dir, meta, &temp, &filename, replace_path.as_deref())
     })
     .await
     .map_err(err)?
+}
+
+/// File name without the extension, GameBanana's random `_1a2b3` suffix, digits and
+/// separators: "Skin_v1.2_0f65f.zip" and "Skin_v1.3_9c0de.zip" are one file family.
+fn file_family(filename: &str) -> Option<String> {
+    let stem = Path::new(filename)
+        .file_stem()?
+        .to_string_lossy()
+        .to_lowercase();
+    let stem = match stem.rsplit_once('_') {
+        Some((base, suffix))
+            if !base.is_empty()
+                && suffix.len() == 5
+                && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            base.to_owned()
+        }
+        _ => stem,
+    };
+    let family: String = stem.chars().filter(|c| c.is_alphabetic()).collect();
+    (!family.is_empty()).then_some(family)
+}
+
+/// The file an update installs: the newest file of the same family as the installed one,
+/// the installed file itself when it is still there, otherwise the newest file.
+fn update_file<'a>(
+    detail: &'a GbModDetail,
+    installed_id: Option<u64>,
+    installed_name: Option<&str>,
+) -> Option<&'a GbFile> {
+    fn newest<'a>(files: impl Iterator<Item = &'a GbFile>) -> Option<&'a GbFile> {
+        files.max_by_key(|file| (file.date_added, file.id))
+    }
+    let files = &detail.files;
+    if files.len() <= 1 {
+        return files.first();
+    }
+    let installed = installed_id.and_then(|id| files.iter().find(|file| file.id == id));
+    let family = installed_name
+        .or(installed.map(|file| file.filename.as_str()))
+        .and_then(file_family);
+    family
+        .and_then(|family| {
+            newest(
+                files
+                    .iter()
+                    .filter(|file| file_family(&file.filename).as_deref() == Some(family.as_str())),
+            )
+        })
+        .or(installed)
+        .or_else(|| newest(files.iter()))
 }
 
 #[tauri::command]
@@ -607,7 +713,7 @@ pub async fn install_mod(
     gb_id: u64,
     file_id: u64,
 ) -> CmdResult<String> {
-    Ok(queue_install(&app, &state, game, gb_id, file_id))
+    Ok(queue_install(&app, &state, game, gb_id, file_id, None))
 }
 
 fn parse_id(text: &str) -> Option<u64> {
@@ -663,6 +769,24 @@ pub fn clear_downloads(state: State<'_, AppState>) {
     order.retain(|id| tasks.contains_key(id));
 }
 
+/// Newest upload among the mod's files: editing the description or the gallery changes
+/// `date_modified` too, but only a new file is a new version.
+fn latest_upload(detail: &GbModDetail) -> i64 {
+    detail
+        .files
+        .iter()
+        .map(|file| file.date_added)
+        .max()
+        .unwrap_or(detail.summary.date_modified)
+}
+
+/// Grace period between the stored install date and an upload, in seconds.
+pub const UPDATE_GRACE_SECS: i64 = 60;
+
+pub fn is_newer(remote: i64, installed: Option<i64>) -> bool {
+    installed.is_some_and(|installed| remote > installed.saturating_add(UPDATE_GRACE_SECS))
+}
+
 #[tauri::command]
 pub async fn check_updates(state: State<'_, AppState>, game: GameId) -> CmdResult<Vec<UpdateInfo>> {
     // A missing mods folder just means nothing is installed yet.
@@ -672,35 +796,64 @@ pub async fn check_updates(state: State<'_, AppState>, game: GameId) -> CmdResul
     let installed = tauri::async_runtime::spawn_blocking(move || scan_mods(&mods_dir))
         .await
         .map_err(err)?;
-    let mut updates = Vec::new();
-    for (index, (installed, gb_id)) in installed
+    let linked: Vec<_> = installed
         .into_iter()
         .filter_map(|installed| installed.gb_id.map(|gb_id| (installed, gb_id)))
-        .enumerate()
-    {
-        if index > 0 {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+        .collect();
+    let mut gb_ids: Vec<u64> = linked.iter().map(|(_, gb_id)| *gb_id).collect();
+    gb_ids.sort_unstable();
+    gb_ids.dedup();
+
+    // Several files of one mod share a page: fetch each page once, a few at a time.
+    let state_ref: &AppState = &state;
+    let details: std::collections::HashMap<u64, CmdResult<GbModDetail>> = stream::iter(gb_ids)
+        .map(|gb_id| async move { (gb_id, gamebanana::fetch_detail(state_ref, gb_id).await) })
+        .buffer_unordered(4)
+        .collect()
+        .await;
+    let failed: Vec<_> = details
+        .iter()
+        .filter_map(|(gb_id, detail)| detail.as_ref().err().map(|e| format!("#{gb_id}: {e}")))
+        .collect();
+    if !failed.is_empty() {
+        log::warn!("Не удалось проверить обновления: {}", failed.join("; "));
+        if failed.len() == details.len() {
+            return Err(format!("Не удалось проверить обновления. {}", failed[0]));
         }
-        let remote_date = gamebanana::fetch_detail(&state, gb_id)
-            .await?
-            .summary
-            .date_modified;
+    }
+
+    let mut updates = Vec::new();
+    let now = chrono::Utc::now().timestamp();
+    for (installed, gb_id) in linked {
+        let Some(Ok(detail)) = details.get(&gb_id) else {
+            continue; // deleted / hidden on GameBanana or offline: keep the previous state
+        };
+        let remote_date = latest_upload(detail);
         state.db().execute(
             "INSERT INTO update_state (game, mod_id, gb_id, remote_date, checked_at)
              VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(game, mod_id) DO UPDATE SET
              gb_id=excluded.gb_id, remote_date=excluded.remote_date, checked_at=excluded.checked_at",
-            params![game.as_str(), installed.id, gb_id, remote_date, chrono::Utc::now().timestamp()],
+            params![game.as_str(), installed.id, gb_id, remote_date, now],
         ).map_err(err)?;
-        if remote_date
-            > installed
-                .gb_date_modified
-                .unwrap_or_default()
-                .saturating_add(60)
-        {
+        // Older installs did not store the author's id: fill it in for the author page.
+        if installed.author_id.is_none() {
+            if let Some(author_id) = detail.summary.author_id {
+                let path = Path::new(&installed.path);
+                let mut meta = read_meta(path);
+                if meta.gb_id == Some(gb_id) {
+                    meta.author_id = Some(author_id);
+                    if let Err(error) = write_updated_meta(path, &meta) {
+                        log::debug!("Не удалось сохранить автора мода {}: {error}", installed.id);
+                    }
+                }
+            }
+        }
+        let installed_date = installed.gb_date_modified.or(installed.installed_at);
+        if is_newer(remote_date, installed_date) {
             updates.push(UpdateInfo {
                 mod_id: installed.id,
                 gb_id,
-                installed_date: installed.gb_date_modified,
+                installed_date,
                 remote_date,
             });
         }
@@ -718,7 +871,7 @@ pub async fn update_mod(
     let dir = require_mods_dir(&state, game)?;
     let path = find_mod_path(&dir, &mod_id).ok_or_else(|| format!("Мод «{mod_id}» не найден"))?;
     let gb_id = read_meta(&path).gb_id.ok_or("Мод не связан с GameBanana")?;
-    Ok(queue_install(&app, &state, game, gb_id, 0))
+    Ok(queue_install(&app, &state, game, gb_id, 0, Some(mod_id)))
 }
 
 fn deep_link_ids(input: &str) -> Option<(u64, Option<u64>)> {
@@ -750,10 +903,19 @@ fn deep_link_ids(input: &str) -> Option<(u64, Option<u64>)> {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DeepLink {
+pub struct DeepLink {
     game: GameId,
     gb_id: u64,
     file_id: Option<u64>,
+}
+
+/// Last link not yet shown: on a cold start the page may not listen for events yet.
+static PENDING_LINK: Mutex<Option<DeepLink>> = Mutex::new(None);
+
+/// The link the page has not handled yet (cleared on read).
+#[tauri::command]
+pub fn take_deep_link() -> Option<DeepLink> {
+    PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 pub fn handle_deep_link(app: &AppHandle, url: &str) {
@@ -767,16 +929,15 @@ pub fn handle_deep_link(app: &AppHandle, url: &str) {
         match gamebanana::game_of(&state, gb_id).await {
             Ok(game) => {
                 if let Some(file_id) = file_id {
-                    queue_install(&app, &state, game, gb_id, file_id);
+                    queue_install(&app, &state, game, gb_id, file_id, None);
                 }
-                if let Err(e) = app.emit(
-                    "deep-link",
-                    DeepLink {
-                        game,
-                        gb_id,
-                        file_id,
-                    },
-                ) {
+                let link = DeepLink {
+                    game,
+                    gb_id,
+                    file_id,
+                };
+                *PENDING_LINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+                if let Err(e) = app.emit("deep-link", link) {
                     log::warn!("Не удалось отправить событие deep-link: {e}");
                 }
             }
@@ -917,6 +1078,93 @@ mod tests {
             destination(mods.path(), "Skin", &meta, "Third.zip", &[]).unwrap(),
             (base, true)
         );
+    }
+
+    fn detail_with(files: Vec<GbFile>) -> GbModDetail {
+        GbModDetail {
+            summary: crate::models::GbModSummary {
+                id: 1,
+                name: "Mod".into(),
+                author: None,
+                author_id: None,
+                author_avatar: None,
+                thumbnail: None,
+                category_id: None,
+                category_name: None,
+                downloads: 0,
+                likes: 0,
+                views: 0,
+                date_added: 0,
+                date_modified: 500,
+                nsfw: false,
+                url: String::new(),
+            },
+            description_html: String::new(),
+            images: Vec::new(),
+            files,
+            changelog: Vec::new(),
+            tags: Vec::new(),
+        }
+    }
+
+    fn gb_file(id: u64, filename: &str, date_added: i64) -> GbFile {
+        GbFile {
+            id,
+            filename: filename.into(),
+            size: 0,
+            download_url: String::new(),
+            description: None,
+            date_added,
+            download_count: 0,
+        }
+    }
+
+    #[test]
+    fn update_keeps_the_installed_file_family() {
+        assert_eq!(file_family("Skin_v1.2_0f65f.zip"), file_family("Skin_v1.3_9c0de.7z"));
+        assert_ne!(file_family("icon_sticker_0f65f.zip"), file_family("icon_sticker_rect_circle__3e2ae.zip"));
+        let detail = detail_with(vec![
+            gb_file(1, "skin_blue_v1_aaaaa.zip", 100),
+            gb_file(2, "skin_red_v1_bbbbb.zip", 110),
+            gb_file(3, "skin_blue_v2_ccccc.zip", 200),
+        ]);
+        // The blue file was re-uploaded as a new file: the update takes the new blue one.
+        assert_eq!(update_file(&detail, Some(1), None).map(|f| f.id), Some(3));
+        // The red file has no newer upload: it stays red, not the newest blue.
+        assert_eq!(update_file(&detail, Some(2), None).map(|f| f.id), Some(2));
+        // Installed file removed and no name known: the newest file.
+        assert_eq!(update_file(&detail, Some(9), None).map(|f| f.id), Some(3));
+        // The stored file name still finds the family after the old file was removed.
+        assert_eq!(update_file(&detail, Some(9), Some("skin_red_v0_ddddd.zip")).map(|f| f.id), Some(2));
+    }
+
+    #[test]
+    fn updates_need_a_newer_upload() {
+        assert!(is_newer(1_000, Some(900)));
+        assert!(!is_newer(950, Some(900)));
+        assert!(!is_newer(1_000, None));
+        let detail = detail_with(vec![gb_file(1, "a.zip", 100), gb_file(2, "b.zip", 300)]);
+        assert_eq!(latest_upload(&detail), 300);
+        assert_eq!(latest_upload(&detail_with(Vec::new())), 500);
+    }
+
+    #[test]
+    fn update_replaces_the_folder_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("new.zip");
+        let mods = temp.path().join("mods");
+        let installed = mods.join("DISABLED_My Skin");
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("old.ini"), b"old").unwrap();
+        write_meta(&installed, &ModMeta { gb_id: Some(7), gb_file_id: Some(1), ..Default::default() }).unwrap();
+        zip_fixture(&archive, &[("Skin v2/new.ini", b"new")]);
+        let meta = ModMeta { gb_id: Some(7), gb_file_id: Some(2), ..Default::default() };
+        let ids = install_named_archive(&archive, &mods, meta, temp.path(), "new.zip", Some(&installed)).unwrap();
+        assert_eq!(ids, ["My Skin"]);
+        assert!(installed.join("new.ini").is_file());
+        assert!(!installed.join("old.ini").exists());
+        assert_eq!(read_meta(&installed).gb_file_id, Some(2));
+        assert_eq!(fs::read_dir(&mods).unwrap().count(), 1, "no second copy next to the old one");
     }
 
     #[test]

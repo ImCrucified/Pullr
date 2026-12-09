@@ -379,10 +379,11 @@ fn user_game_dir(state: &AppState, game: GameId) -> Option<std::path::PathBuf> {
 }
 
 /// Look for the history link on disk without fetching anything. Never returns the link itself.
-#[tauri::command]
-pub fn gacha_discover(state: State<'_, AppState>, game: GameId) -> discover::DiscoverInfo {
+#[tauri::command(async)]
+pub fn gacha_discover(state: State<'_, AppState>, game: GameId) -> CmdResult<discover::DiscoverInfo> {
+    // Reads large web caches: runs off the UI thread.
     let settings = state.settings.lock().unwrap().clone();
-    discover::discover(game, &settings, user_game_dir(&state, game).as_deref()).info
+    Ok(discover::discover(game, &settings, user_game_dir(&state, game).as_deref()).info)
 }
 
 #[tauri::command]
@@ -449,7 +450,7 @@ pub async fn gacha_banner_records(
     Ok(stats::record_views(game, &banner, &all, &records, release, featured))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn gacha_import(
     state: State<'_, AppState>,
     game: GameId,
@@ -479,7 +480,7 @@ pub fn gacha_import(
 }
 
 /// Export one account (or every account of the game when `uid` is None) to `path`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn gacha_export(state: State<'_, AppState>, game: GameId, uid: Option<String>, path: String) -> CmdResult<usize> {
     let conn = state.db();
     let uids: Vec<String> = match uid {

@@ -64,7 +64,11 @@ pub struct InstalledMod {
     pub character: Option<String>,
     pub gb_id: Option<u64>,
     pub gb_file_id: Option<u64>,
+    /// GameBanana file name the mod was installed from (newer installs only).
+    pub gb_file_name: Option<String>,
     pub author: Option<String>,
+    /// GameBanana member id of the author, if known.
+    pub author_id: Option<u64>,
     /// Unix seconds
     pub installed_at: Option<i64>,
     /// GameBanana `_tsDateModified` at install time (unix seconds)
@@ -75,6 +79,8 @@ pub struct InstalledMod {
     pub thumbnail_url: Option<String>,
     pub has_update: bool,
     pub ini_count: usize,
+    /// key / back bindings in the mod's active .ini files (switched-off ones included).
+    pub key_count: usize,
     pub size_bytes: u64,
 }
 
@@ -85,11 +91,31 @@ pub struct ModMeta {
     pub name: Option<String>,
     pub gb_id: Option<u64>,
     pub gb_file_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gb_file_name: Option<String>,
     pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<u64>,
     pub character: Option<String>,
     pub installed_at: Option<i64>,
     pub gb_date_modified: Option<i64>,
     pub thumbnail_url: Option<String>,
+}
+
+/// GameBanana member (mod author) profile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GbMember {
+    pub id: u64,
+    pub name: String,
+    pub title: Option<String>,
+    pub avatar: Option<String>,
+    /// Wide profile picture, if the member has one.
+    pub banner: Option<String>,
+    pub profile_url: String,
+    pub join_date: Option<i64>,
+    pub subscribers: u64,
+    pub online: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +124,7 @@ pub struct GbModSummary {
     pub id: u64,
     pub name: String,
     pub author: Option<String>,
+    pub author_id: Option<u64>,
     pub author_avatar: Option<String>,
     pub thumbnail: Option<String>,
     pub category_id: Option<u64>,
@@ -194,6 +221,9 @@ pub struct DownloadTask {
     pub error: Option<String>,
     /// Installed mod id(s) once done.
     pub installed_mod_ids: Vec<String>,
+    /// Update of an installed mod: its folder is replaced in place.
+    #[serde(default)]
+    pub replace_mod_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,7 +291,7 @@ pub struct ImportCandidate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// Custom Mods dir per game (overrides XXMI default).
     pub mods_dirs: std::collections::HashMap<String, String>,

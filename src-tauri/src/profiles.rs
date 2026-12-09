@@ -92,6 +92,8 @@ pub fn create_profile(
         .then(|| require_mods_dir(&state, game))
         .transpose()?;
     let mut db = state.db();
+    // A profile made from the current mods describes what is on disk, so it becomes active.
+    // An empty one is only a new set: it becomes active when the user switches to it.
     let profile = Profile {
         id: uuid::Uuid::new_v4().to_string(),
         game,
@@ -101,23 +103,26 @@ pub fn create_profile(
             .map(enabled_mod_ids)
             .transpose()?
             .unwrap_or_default(),
-        active: true,
+        active: from_current,
     };
     let enabled = serde_json::to_string(&profile.enabled_mods).map_err(err)?;
     let tx = db.transaction().map_err(err)?;
-    tx.execute(
-        "UPDATE profiles SET active = 0 WHERE game = ?1 AND active = 1",
-        [game.as_str()],
-    )
-    .map_err(err)?;
+    if from_current {
+        tx.execute(
+            "UPDATE profiles SET active = 0 WHERE game = ?1 AND active = 1",
+            [game.as_str()],
+        )
+        .map_err(err)?;
+    }
     tx.execute(
         "INSERT INTO profiles (id, game, name, enabled_mods, active, created_at)
-         VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             profile.id,
             game.as_str(),
             profile.name,
             enabled,
+            from_current,
             chrono::Utc::now().timestamp()
         ],
     )
@@ -149,15 +154,10 @@ pub fn switch_profile(
     let paths = mod_paths(&mods_dir)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(err)?;
-    tx.execute(
-        "UPDATE profiles SET active = (id = ?2) WHERE game = ?1 AND (active = 1 OR id = ?2)",
-        params![game.as_str(), profile_id],
-    )
-    .map_err(err)?;
-    tx.commit().map_err(err)?;
 
     let enabled: HashSet<_> = profile.enabled_mods.iter().map(String::as_str).collect();
     let mut errors = Vec::new();
+    let mut switched = Vec::new();
     for path in paths {
         let Some(folder) = path.file_name() else {
             continue;
@@ -175,16 +175,32 @@ pub fn switch_profile(
             ));
             continue;
         }
-        if let Err(error) = set_enabled_on_disk(&mods_dir, &id, target_enabled) {
-            errors.push(format!("«{id}»: {error}"));
+        match set_enabled_on_disk(&mods_dir, &id, target_enabled) {
+            Ok(_) => switched.push((id, current_enabled)),
+            Err(error) => errors.push(format!("«{id}»: {error}")),
         }
     }
 
-    drop(db);
-    emit_mods_changed(&app, game);
     if !errors.is_empty() {
+        // Half a profile is worse than none: put the mods back and keep the old profile active.
+        for (id, was_enabled) in switched.into_iter().rev() {
+            if let Err(error) = set_enabled_on_disk(&mods_dir, &id, was_enabled) {
+                errors.push(format!("«{id}»: не удалось вернуть прежнее состояние: {error}"));
+            }
+        }
+        drop(tx);
+        drop(db);
+        emit_mods_changed(&app, game);
         return Err(errors.join("\n"));
     }
+    tx.execute(
+        "UPDATE profiles SET active = (id = ?2) WHERE game = ?1 AND (active = 1 OR id = ?2)",
+        params![game.as_str(), profile_id],
+    )
+    .map_err(err)?;
+    tx.commit().map_err(err)?;
+    drop(db);
+    emit_mods_changed(&app, game);
     profile.active = true;
     Ok(profile)
 }

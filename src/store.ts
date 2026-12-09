@@ -11,6 +11,9 @@ interface AppStore {
   /** ModDetail gallery grid thumbnail size */
   galleryThumb: "s" | "m" | "l";
   setGalleryThumb: (v: "s" | "m" | "l") => void;
+  /** Files of a GameBanana mod that were on when the whole mod was turned off ("game:gbId" -> mod ids). */
+  activeVariants: Record<string, string[]>;
+  rememberVariants: (key: string, ids: string[]) => void;
 }
 
 export const useApp = create<AppStore>()(
@@ -22,6 +25,8 @@ export const useApp = create<AppStore>()(
       setLibraryView: (libraryView) => set({ libraryView }),
       galleryThumb: "m",
       setGalleryThumb: (galleryThumb) => set({ galleryThumb }),
+      activeVariants: {},
+      rememberVariants: (key, ids) => set((st) => ({ activeVariants: { ...st.activeVariants, [key]: ids } })),
     }),
     { name: "gachamods-app" },
   ),

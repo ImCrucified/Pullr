@@ -7,11 +7,12 @@ import { useGame } from "../store";
 import { cn, errorText } from "../lib/utils";
 import { Button, Modal } from "./ui";
 import GameIcon from "./GameIcon";
+import { countMods } from "../lib/modGroups";
 
 export default function LaunchDock() {
   const game = useGame();
   const mods = useMods(game).data ?? [];
-  const enabled = mods.filter((m) => m.enabled).length;
+  const { total: modTotal, enabled } = countMods(mods);
   const { status, canLaunch } = useGameStatus(game);
   const blockedTip = status?.message ?? "Папка модов не найдена — запуск недоступен";
   const [busy, setBusy] = useState<"modded" | "vanilla" | null>(null);
@@ -107,7 +108,7 @@ export default function LaunchDock() {
         <div className="hidden items-center gap-2 pl-2 pr-1 sm:flex">
           <GameIcon game={game} size={32} />
           <div className="leading-tight">
-            <div className="text-xs font-medium">{enabled} из {mods.length}</div>
+            <div className="text-xs font-medium">{enabled} из {modTotal}</div>
             <div className="text-[11px] text-muted">модов включено</div>
           </div>
         </div>
@@ -124,18 +125,16 @@ export default function LaunchDock() {
           <Rocket className="size-4" /> Играть с модами ({enabled})
         </Button>
         </span>
-        <span title={canLaunch ? undefined : blockedTip}>
+        {/* the game itself does not need the mods folder: only the modded launch is blocked */}
         <Button
           variant="secondary"
           className="h-11"
           onClick={() => launch(false)}
           loading={busy === "vanilla"}
-          disabled={!canLaunch}
-          title={canLaunch ? "Запуск игры без модов" : blockedTip}
+          title="Запуск игры без модов"
         >
           <Gamepad2 className="size-4" /> Без модов
         </Button>
-        </span>
       </div>
     </div>
     </>

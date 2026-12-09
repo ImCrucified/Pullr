@@ -1,7 +1,7 @@
 //! GameBanana API client and SQLite response cache.
 use crate::games::game_def;
 use crate::models::{
-    err, CmdResult, GameId, GbCharacter, GbFile, GbModDetail, GbModSummary, GbPage,
+    err, CmdResult, GameId, GbCharacter, GbFile, GbMember, GbModDetail, GbModSummary, GbPage,
 };
 use crate::state::AppState;
 use futures_util::{stream, StreamExt};
@@ -155,6 +155,7 @@ fn summary(value: &Value) -> Option<GbModSummary> {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Мод #{id}")),
         author: string(&submitter["_sName"]).map(str::to_owned),
+        author_id: number(&submitter["_idRow"]),
         author_avatar: string(&submitter["_sAvatarUrl"])
             .or_else(|| string(&submitter["_sAvi"]))
             .map(str::to_owned),
@@ -194,6 +195,7 @@ async fn list_mods(
     sort: &str,
     category: Option<u64>,
     query: Option<&str>,
+    submitter: Option<u64>,
 ) -> CmdResult<GbPage> {
     let game_id = game_def(game).gb_game_id.to_string();
     let page = page.max(1);
@@ -201,7 +203,8 @@ async fn list_mods(
     // "relevance" is not an Index sort: it is the ranking of the site-wide search
     // (Util/Search/Results, fixed 15 per page). It has no category filter, so with a
     // category selected we fall back to Index + name filter.
-    let use_search = sort == "relevance" && query.is_some() && category.is_none();
+    let use_search =
+        sort == "relevance" && query.is_some() && category.is_none() && submitter.is_none();
     let mut url;
     if use_search {
         url = endpoint("Util/Search/Results")?;
@@ -229,6 +232,9 @@ async fn list_mods(
             .append_pair("_sSort", sort);
         if let Some(category) = category {
             params.append_pair("_aFilters[Generic_Category]", &category.to_string());
+        }
+        if let Some(submitter) = submitter {
+            params.append_pair("_aFilters[Generic_Submitter]", &submitter.to_string());
         }
         if let Some(query) = query {
             params.append_pair("_aFilters[Generic_Name]", &format!("contains,{query}"));
@@ -460,7 +466,9 @@ pub async fn fetch_detail(state: &AppState, gb_id: u64) -> CmdResult<GbModDetail
 }
 
 /// sort: "new" | "updated" | "popular" | "likes" | "views" | "comments" | "relevance"
+/// `author_id`: only mods uploaded by this GameBanana member.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn gb_list_mods(
     state: State<'_, AppState>,
     game: GameId,
@@ -468,8 +476,36 @@ pub async fn gb_list_mods(
     sort: String,
     category_id: Option<u64>,
     search: Option<String>,
+    author_id: Option<u64>,
 ) -> CmdResult<GbPage> {
-    list_mods(&state, game, page, &sort, category_id, search.as_deref()).await
+    list_mods(&state, game, page, &sort, category_id, search.as_deref(), author_id).await
+}
+
+fn member(id: u64, value: &Value) -> GbMember {
+    GbMember {
+        id,
+        name: string(&value["_sName"])
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Автор #{id}")),
+        title: string(&value["_sUserTitle"]).map(str::to_owned),
+        avatar: string(&value["_sHdAvatarUrl"])
+            .or_else(|| string(&value["_sAvatarUrl"]))
+            .map(str::to_owned),
+        banner: string(&value["_sUpicUrl"]).map(str::to_owned),
+        profile_url: string(&value["_sProfileUrl"])
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("https://gamebanana.com/members/{id}")),
+        join_date: Some(date(&value["_tsJoinDate"])).filter(|&ts| ts > 0),
+        subscribers: number(&value["_nSubscriberCount"]).unwrap_or_default(),
+        online: flag(&value["_bIsOnline"]),
+    }
+}
+
+/// Public profile of a GameBanana member (mod author).
+#[tauri::command]
+pub async fn gb_member(state: State<'_, AppState>, member_id: u64) -> CmdResult<GbMember> {
+    let value = get_json(&state, endpoint(&format!("Member/{member_id}/ProfilePage"))?, 60 * 60).await?;
+    Ok(member(member_id, &value))
 }
 
 #[tauri::command]
@@ -512,7 +548,7 @@ mod tests {
             let state = &state;
             async move {
                 let (page, chars) = tokio::join!(
-                    list_mods(state, game, 1, "new", None, None),
+                    list_mods(state, game, 1, "new", None, None, None),
                     characters(state, game),
                 );
                 println!(
@@ -537,7 +573,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let state = AppState::new(temp.path().to_owned()).unwrap();
         let belle_category = 30334;
-        let page = list_mods(&state, GameId::Zzz, 1, "popular", Some(belle_category), None)
+        let page = list_mods(&state, GameId::Zzz, 1, "popular", Some(belle_category), None, None)
             .await
             .unwrap();
         assert!(page.records.len() >= 2);

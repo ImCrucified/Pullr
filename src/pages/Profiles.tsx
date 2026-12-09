@@ -5,7 +5,7 @@ import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useProfiles } from "../hooks";
 import { useGame } from "../store";
-import { Badge, Button, Card, Empty, Input, Modal, PageHeader, Spinner } from "../components/ui";
+import { Badge, Button, Card, Checkbox, Empty, Input, Modal, PageHeader, Spinner } from "../components/ui";
 import { errorText } from "../lib/utils";
 import type { Profile } from "../types";
 
@@ -243,12 +243,7 @@ export default function Profiles() {
             />
           </div>
           <label className="flex cursor-pointer items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={fromCurrent}
-              onChange={(e) => setFromCurrent(e.target.checked)}
-              className="mt-0.5 size-4 accent-accent-2"
-            />
+            <Checkbox checked={fromCurrent} onChange={setFromCurrent} />
             <span>
               Из текущих включённых модов
               <span className="mt-0.5 block text-xs text-muted">

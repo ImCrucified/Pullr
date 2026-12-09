@@ -11,6 +11,7 @@ import { useAllCharacters, type CharEntry } from "../lib/characters";
 import GbModCard from "../components/GbModCard";
 import { cn, errorText, GAME_META } from "../lib/utils";
 import type { GameId, GbModSummary, GbSort } from "../types";
+import { countMods } from "../lib/modGroups";
 
 function Stat({ label, value, icon, tone, onClick, link }: { label: string; value: number; icon: ReactNode; tone?: "danger" | "warn"; onClick?: () => void; link?: boolean }) {
   const hot = (tone === "danger" || tone === "warn") && value > 0;
@@ -108,7 +109,7 @@ export default function Dashboard() {
         .slice(0, 8),
     [all.list],
   );
-  const enabled = mods.filter((m) => m.enabled).length;
+  const { total: modTotal, enabled, updates } = countMods(mods);
 
   return (
     <div>
@@ -120,7 +121,7 @@ export default function Dashboard() {
               <h1 className="text-2xl font-semibold leading-tight">{info?.name ?? meta.label}</h1>
               <p className="mt-1 text-sm text-muted">
                 {info?.modsDir
-                  ? `${mods.length} ${mods.length === 1 ? "мод" : "модов"} установлено, включено ${enabled}`
+                  ? `${modTotal} ${modTotal === 1 ? "мод" : "модов"} установлено, включено ${enabled}`
                   : "Моды этой игры пока недоступны"}
               </p>
             </div>
@@ -158,10 +159,10 @@ export default function Dashboard() {
       </div>
 
       <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5">
-        <Stat label="Установлено" value={mods.length} icon={<Layers />} onClick={() => navigate("/library")} />
-        <Stat label="Включено" value={mods.filter((m) => m.enabled).length} icon={<CheckCircle2 />} onClick={() => navigate("/library")} />
+        <Stat label="Установлено" value={modTotal} icon={<Layers />} onClick={() => navigate("/library")} />
+        <Stat label="Включено" value={enabled} icon={<CheckCircle2 />} onClick={() => navigate("/library")} />
         <Stat label="Конфликты" value={conflicts.length} icon={<AlertTriangle />} tone="danger" link onClick={() => navigate("/conflicts")} />
-        <Stat label="Обновления" value={mods.filter((m) => m.hasUpdate).length} icon={<RefreshCw />} tone="warn" link onClick={() => navigate("/library")} />
+        <Stat label="Обновления" value={updates} icon={<RefreshCw />} tone="warn" link onClick={() => navigate("/library")} />
         <Stat label="В загрузке" value={downloads.length} icon={<Download />} onClick={() => navigate("/downloads")} />
       </div>
 

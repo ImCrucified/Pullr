@@ -45,6 +45,8 @@ export interface ModCharLike {
   iconUrl: string | null;
   itemCount: number;
   enabled: boolean;
+  /** files of one GameBanana mod share a group and count as one mod */
+  group?: string;
 }
 
 /** Lowercase a-z0-9 only (matches backend portrait keys). */
@@ -242,12 +244,15 @@ export function mergeCharacters(
 
   for (const c of gb) add(c.name, c.categoryId, c.iconUrl, c.itemCount);
   const rawByMod = new Map<string, string>();
+  const counted = new Set<string>();
+  const countedOn = new Set<string>();
   for (const m of mods) {
     const e = add(m.name, m.categoryId, m.iconUrl, m.itemCount);
     if (!e) continue;
     rawByMod.set(m.id, e.key);
-    e.installed += 1;
-    if (m.enabled) e.enabled += 1;
+    const g = `${e.key}|${m.group ?? m.id}`;
+    if (!counted.has(g)) { counted.add(g); e.installed += 1; }
+    if (m.enabled && !countedOn.has(g)) { countedOn.add(g); e.enabled += 1; }
   }
 
   // portrait-only characters: one per distinct URL, skipped when an entry already shows it

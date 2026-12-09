@@ -1,4 +1,4 @@
-﻿import { useState, type ReactNode } from "react";
+﻿import { useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -9,10 +9,11 @@ import {
 import { api } from "../api";
 import { useGameStatus, useGbDetail, useMods } from "../hooks";
 import { useApp, useGame } from "../store";
-import { Badge, Button, Empty, Modal, Spinner, Tabs } from "../components/ui";
+import { Badge, Button, Checkbox, Empty, Modal, Spinner, Tabs } from "../components/ui";
 import { cn, errorText, formatBytes, formatNumber, GAME_META, timeAgo } from "../lib/utils";
 import type { GbFile } from "../types";
 import NsfwImage from "../components/NsfwImage";
+import { openDescriptionLink, sanitizeGbHtml } from "../lib/safeHtml";
 import Lightbox from "../components/Lightbox";
 
 const THUMB_PX = { s: 130, m: 220, l: 340 } as const;
@@ -30,6 +31,18 @@ function InfoCard({ label, icon: Icon, children }: { label: string; icon: Lucide
         <div className="mt-0.5 flex items-center gap-2 text-sm font-semibold min-w-0">{children}</div>
       </div>
     </div>
+  );
+}
+
+/** GameBanana description: sanitized HTML, links open in the browser. */
+function GbHtml({ html }: { html: string }) {
+  const safe = useMemo(() => sanitizeGbHtml(html), [html]);
+  return (
+    <div
+      className="gb-html text-sm leading-relaxed break-words"
+      onClick={openDescriptionLink}
+      dangerouslySetInnerHTML={{ __html: safe }}
+    />
   );
 }
 
@@ -98,17 +111,11 @@ function FilePicker({
         <label
           key={f.id}
           className={cn(
-            "flex items-start gap-3 rounded-xl border p-3 cursor-pointer",
+            "flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition-colors",
             selected.has(f.id) ? "border-accent bg-accent/10" : "border-line bg-panel-2/60 hover:border-accent/60",
           )}
         >
-          <input
-            type="checkbox"
-            checked={selected.has(f.id)}
-            disabled={disabled}
-            onChange={() => onToggle(f.id)}
-            className="mt-0.5 size-[18px] shrink-0 accent-[var(--color-accent)]"
-          />
+          <Checkbox checked={selected.has(f.id)} disabled={disabled} onChange={() => onToggle(f.id)} className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <div className="font-semibold text-sm break-all">{f.filename}</div>
             {f.description && <div className="text-xs text-muted mt-1 break-words whitespace-pre-line">{f.description}</div>}
@@ -159,7 +166,9 @@ export default function ModDetail() {
     setBatchBusy(true);
     setBatchErr(null);
     try {
-      for (const fid of selected) await install.mutateAsync(fid);
+      // Queue every selected file before closing the dialog.
+      for (const fid of selected) await api.installMod(game, id, fid);
+      await qc.invalidateQueries({ queryKey: ["downloads"] });
       setFileModal(false);
       navigate("/downloads");
     } catch (e) {
@@ -239,7 +248,7 @@ export default function ModDetail() {
             {s.nsfw && <Badge tone="danger">18+</Badge>}
           </div>
           <h1 className="font-display text-3xl font-semibold leading-tight mt-2 break-words">{s.name}</h1>
-          <div className="text-sm text-muted mt-1">{s.author ? `by ${s.author}` : "Автор неизвестен"}</div>
+          <div className="text-sm text-muted mt-1">{s.author ? `Автор: ${s.author}` : "Автор неизвестен"}</div>
         </div>
       </div>
 
@@ -249,7 +258,18 @@ export default function ModDetail() {
         </InfoCard>
         <InfoCard label="Автор" icon={User}>
           {s.authorAvatar && <img src={s.authorAvatar} alt="" className="size-5 rounded-full object-cover shrink-0" />}
-          <span className="truncate">{s.author ?? "—"}</span>
+          {s.authorId ? (
+            <button
+              type="button"
+              title="Все моды автора"
+              onClick={() => navigate(`/authors/${s.authorId}`)}
+              className="truncate hover:text-accent-2 hover:underline cursor-pointer"
+            >
+              {s.author ?? "—"}
+            </button>
+          ) : (
+            <span className="truncate">{s.author ?? "—"}</span>
+          )}
         </InfoCard>
         <InfoCard label="Загрузки" icon={Download}>
           <span>{formatNumber(s.downloads)}</span>
@@ -315,10 +335,7 @@ export default function ModDetail() {
         <div className="mt-3 rounded-xl bg-panel border border-line p-5">
           {tab === "desc" &&
             (d.descriptionHtml ? (
-              <div
-                className="gb-html text-sm leading-relaxed break-words"
-                dangerouslySetInnerHTML={{ __html: d.descriptionHtml }}
-              />
+              <GbHtml html={d.descriptionHtml} />
             ) : (
               <Empty icon={<FileText />} title="Описание отсутствует" />
             ))}

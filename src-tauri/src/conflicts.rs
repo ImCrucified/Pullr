@@ -42,7 +42,7 @@ struct HashUse {
     kind: OverrideKind,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeySite {
     pub ini_path: String,
@@ -51,7 +51,44 @@ pub struct KeySite {
     pub field: String,
     pub raw: String,
     pub normalized: String,
+    /// Switched off in Pullr: the line is commented out with [`KEY_OFF`].
+    #[serde(default)]
+    pub disabled: bool,
+    /// `type` of the key section: cycle / toggle / hold / activate (None = activate).
+    #[serde(default)]
+    pub action: Option<String>,
+    /// First `$variable = a, b, c` of the section and how many values it cycles through.
+    #[serde(default)]
+    pub variable: Option<String>,
+    #[serde(default)]
+    pub states: Option<u32>,
+    /// The section has a `condition` (usually "only while the character is on screen").
+    #[serde(default)]
+    pub conditional: bool,
 }
+
+/// Facts about a [Key...] section that apply to all of its key / back lines.
+#[derive(Default)]
+struct KeyInfo {
+    action: Option<String>,
+    variable: Option<String>,
+    states: Option<u32>,
+    conditional: bool,
+}
+
+impl KeyInfo {
+    fn apply(self, sites: &mut [KeySite]) {
+        for site in sites {
+            site.action.clone_from(&self.action);
+            site.variable.clone_from(&self.variable);
+            site.states = self.states;
+            site.conditional = self.conditional;
+        }
+    }
+}
+
+/// Prefix of a key / back line switched off in Pullr. 3DMigoto sees a comment; Pullr can restore it.
+const KEY_OFF: &str = ";pullr-off ";
 
 #[derive(Default)]
 struct ParsedIni {
@@ -112,7 +149,7 @@ impl<'a> Section<'a> {
     }
 }
 
-enum IniEncoding {
+pub(crate) enum IniEncoding {
     Utf8,
     Utf8Bom,
     Utf16Le,
@@ -120,7 +157,7 @@ enum IniEncoding {
 }
 
 impl IniEncoding {
-    fn encode(&self, text: &str) -> Option<Vec<u8>> {
+    pub(crate) fn encode(&self, text: &str) -> Option<Vec<u8>> {
         match self {
             Self::Utf8 => Some(text.as_bytes().to_vec()),
             Self::Utf8Bom => {
@@ -138,7 +175,7 @@ impl IniEncoding {
     }
 }
 
-fn decode_ini(bytes: &[u8]) -> (Cow<'_, str>, IniEncoding) {
+pub(crate) fn decode_ini(bytes: &[u8]) -> (Cow<'_, str>, IniEncoding) {
     if let Some(utf8) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         return (String::from_utf8_lossy(utf8), IniEncoding::Utf8Bom);
     }
@@ -245,13 +282,41 @@ fn encode_gbk(_text: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// One comparable form of a key: lowercase, `no_*` dropped, modifiers first in a fixed order,
+/// punctuation written as its VK name ("." == "vk_oem_period").
 fn normalize_key(value: &str) -> String {
-    value
-        .to_lowercase()
-        .split_whitespace()
-        .filter(|token| !matches!(*token, "no_modifiers" | "no_ctrl" | "no_alt" | "no_shift"))
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut modifiers = Vec::new();
+    let mut keys = Vec::new();
+    for token in value.to_lowercase().split_whitespace() {
+        match token {
+            "no_modifiers" | "no_ctrl" | "no_alt" | "no_shift" => {}
+            "ctrl" | "alt" | "shift" => modifiers.push(token.to_owned()),
+            _ => keys.push(canonical_key(token)),
+        }
+    }
+    modifiers.sort_by_key(|m| ["ctrl", "alt", "shift"].iter().position(|x| x == m));
+    modifiers.dedup();
+    modifiers.extend(keys);
+    modifiers.join(" ")
+}
+
+fn canonical_key(token: &str) -> String {
+    let vk = match token {
+        ";" => "vk_oem_1",
+        "/" => "vk_oem_2",
+        "`" => "vk_oem_3",
+        "[" => "vk_oem_4",
+        "\\" => "vk_oem_5",
+        "]" => "vk_oem_6",
+        "'" => "vk_oem_7",
+        "=" => "vk_oem_plus",
+        "-" => "vk_oem_minus",
+        "," => "vk_oem_comma",
+        "." => "vk_oem_period",
+        "vk_control" | "vk_lcontrol" | "vk_rcontrol" => "ctrl",
+        _ => return token.to_owned(),
+    };
+    vk.to_owned()
 }
 
 /// Full-line `;` comments, plus inline ` ; comment` tails. A `;` that is itself the whole
@@ -286,13 +351,35 @@ fn parse_ini(path: &Path, root: &Path) -> io::Result<ParsedIni> {
     let (text, _) = decode_ini(&bytes);
     let ini_path = path.strip_prefix(root).map_err(io::Error::other)?.to_string_lossy();
     let mut section = Section::Other;
+    let mut key_start = 0;
+    let mut key_info = KeyInfo::default();
 
     for (line_number, line) in (1..=u32::MAX).zip(text.lines()) {
+        if let (Section::Key(name), Some(off)) = (&section, line.trim_start().strip_prefix(KEY_OFF)) {
+            if let Some((field, value)) = strip_comment(off).split_once('=') {
+                if let Some(field) = key_field(field.trim()) {
+                    let value = value.trim();
+                    parsed.keys.push(KeySite {
+                        ini_path: ini_path.to_string(),
+                        section: (*name).to_owned(),
+                        line: line_number,
+                        field: field.to_owned(),
+                        raw: value.to_owned(),
+                        normalized: normalize_key(value),
+                        disabled: true,
+                        ..KeySite::default()
+                    });
+                }
+            }
+            continue;
+        }
         let line = strip_comment(line);
         if line.is_empty() {
             continue;
         }
         if let Some(header) = line.strip_prefix('[') {
+            std::mem::take(&mut key_info).apply(&mut parsed.keys[key_start..]);
+            key_start = parsed.keys.len();
             section.finish(&mut parsed);
             section = header
                 .strip_suffix(']')
@@ -335,12 +422,26 @@ fn parse_ini(path: &Path, root: &Path) -> io::Result<ParsedIni> {
                         field: field.to_owned(),
                         raw: value.to_owned(),
                         normalized: normalize_key(value),
+                        ..KeySite::default()
                     });
+                } else if field.eq_ignore_ascii_case("type") {
+                    key_info.action = Some(value.to_ascii_lowercase());
+                } else if field.eq_ignore_ascii_case("condition") {
+                    key_info.conditional = true;
+                } else if let Some(variable) = field.strip_prefix('$') {
+                    if key_info.variable.is_none() {
+                        // "0, 30, 60  // comment": `//` is not an INI comment, but it is not a value either.
+                        let values = value.split("//").next().unwrap_or_default();
+                        let count = values.split(',').filter(|v| !v.trim().is_empty()).count();
+                        key_info.variable = Some(variable.to_owned());
+                        key_info.states = u32::try_from(count).ok();
+                    }
                 }
             }
             _ => {}
         }
     }
+    key_info.apply(&mut parsed.keys[key_start..]);
     section.finish(&mut parsed);
     Ok(parsed)
 }
@@ -351,7 +452,8 @@ type HashTarget = (String, Option<u32>);
 struct ModUses {
     hashes: Vec<HashTarget>,
     keys: HashSet<String>,
-    gb_id: Option<u64>,
+    /// GameBanana mod and file: different files of one GB mod are separate add-ons, not duplicates.
+    gb_id: Option<(u64, Option<u64>)>,
     has_mesh_override: bool,
 }
 
@@ -370,8 +472,9 @@ fn is_ini(path: &Path) -> bool {
 }
 
 fn read_mod_uses(path: &Path) -> ModUses {
+    let meta = library::read_meta(path);
     let mut uses = ModUses {
-        gb_id: library::read_meta(path).gb_id,
+        gb_id: meta.gb_id.map(|id| (id, meta.gb_file_id)),
         ..ModUses::default()
     };
     for file in mod_ini_files(path) {
@@ -386,7 +489,12 @@ fn read_mod_uses(path: &Path) -> ModUses {
                 .map(|hash_use| (hash_use.hash, hash_use.first_index)),
         );
         uses.keys.extend(
-            parsed.keys.into_iter().map(|site| site.normalized).filter(|key| !key.is_empty()),
+            parsed
+                .keys
+                .into_iter()
+                .filter(|site| !site.disabled)
+                .map(|site| site.normalized)
+                .filter(|key| !key.is_empty()),
         );
     }
 
@@ -494,7 +602,7 @@ pub fn detect(
         .collect();
     let mut hash_groups: HashMap<&HashTarget, Vec<usize>> = HashMap::new();
     let mut key_groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
-    let mut gb_groups: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut gb_groups: HashMap<(u64, Option<u64>), Vec<usize>> = HashMap::new();
     let mut signatures: HashMap<&[HashTarget], Vec<usize>> = HashMap::new();
     for (index, uses) in uses.iter().enumerate() {
         for hash in &uses.hashes {
@@ -516,7 +624,7 @@ pub fn detect(
     }
 
     let mut duplicates = HashMap::new();
-    for (gb_id, group) in gb_groups.into_iter().filter(|(_, group)| group.len() > 1) {
+    for ((gb_id, _), group) in gb_groups.into_iter().filter(|(_, group)| group.len() > 1) {
         record_duplicates(&mut duplicates, &group, &[format!("GameBanana #{gb_id}")]);
     }
     for (hashes, group) in signatures.into_iter().filter(|(_, group)| group.len() > 1) {
@@ -613,7 +721,7 @@ fn mark_ignored(db: &Connection, game: GameId, conflicts: &mut [Conflict]) -> ru
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scan_conflicts(
     state: State<'_, AppState>,
     game: GameId,
@@ -637,7 +745,15 @@ fn resolve_mod_path(mods_dir: &Path, mod_id: &str) -> CmdResult<PathBuf> {
     library::find_mod_path(mods_dir, mod_id).ok_or_else(|| format!("Мод «{mod_id}» не найден"))
 }
 
-#[tauri::command]
+/// Number of key / back bindings in a mod (for the "keys" button on mod cards).
+pub fn mod_key_count(root: &Path) -> usize {
+    mod_ini_files(root)
+        .filter_map(|file| parse_ini(file.path(), root).ok())
+        .map(|parsed| parsed.keys.len())
+        .sum()
+}
+
+#[tauri::command(async)]
 pub fn conflict_key_sites(
     state: State<'_, AppState>,
     game: GameId,
@@ -711,6 +827,29 @@ fn replace_key_value(bytes: &[u8], line: u32, new_value: &str) -> CmdResult<Vec<
     encoding.encode(&text).ok_or_else(encoding_error)
 }
 
+/// Comment a key / back line out with [`KEY_OFF`] or restore it, keeping encoding and line endings.
+fn toggle_key_line(bytes: &[u8], line: u32, enabled: bool) -> CmdResult<Vec<u8>> {
+    let (text, encoding) = decode_ini(bytes);
+    let encoding_error = || "Не удалось сохранить исходную кодировку INI-файла".to_owned();
+    if encoding.encode(&text).as_deref() != Some(bytes) {
+        return Err(encoding_error());
+    }
+    let line_index = line.checked_sub(1).ok_or("Номер строки начинается с 1")? as usize;
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+    let target = lines.get_mut(line_index).ok_or("Строка INI-файла не найдена")?;
+    let indent_len = target.len() - target.trim_start().len();
+    let (indent, rest) = target.split_at(indent_len);
+    let is_key = |s: &str| s.split_once('=').is_some_and(|(field, _)| key_field(field.trim()).is_some());
+    let updated = match (rest.strip_prefix(KEY_OFF), enabled) {
+        (Some(original), true) if is_key(original) => format!("{indent}{original}"),
+        (None, false) if is_key(rest) => format!("{indent}{KEY_OFF}{rest}"),
+        (Some(_), false) | (None, true) => return Ok(bytes.to_vec()),
+        _ => return Err("В указанной строке нет параметра key или back".into()),
+    };
+    *target = updated;
+    encoding.encode(&lines.concat()).ok_or_else(encoding_error)
+}
+
 fn save_rebound_ini(path: &Path, original: &[u8], updated: &[u8]) -> io::Result<()> {
     let directory = path.parent().ok_or_else(|| io::Error::other("Нет папки INI-файла"))?;
     let mut backup_path = path.as_os_str().to_os_string();
@@ -742,7 +881,31 @@ pub fn rebind_key(
     let root = resolve_mod_path(&mods_dir, &mod_id)?;
     let path = resolve_mod_ini(&root, Path::new(&ini_path))?;
     let original = fs::read(&path).map_err(|error| format!("Не удалось прочитать INI-файл: {error}"))?;
-    let updated = replace_key_value(&original, line, &new_value)?;
+    // A new key for a switched-off bind switches it back on.
+    let enabled = toggle_key_line(&original, line, true)?;
+    let updated = replace_key_value(&enabled, line, &new_value)?;
+    save_rebound_ini(&path, &original, &updated)
+        .map_err(|error| format!("Не удалось сохранить INI-файл: {error}"))
+}
+
+/// Switch one key / back binding of a mod off (commented out) or back on.
+#[tauri::command]
+pub fn set_key_enabled(
+    state: State<'_, AppState>,
+    game: GameId,
+    mod_id: String,
+    ini_path: String,
+    line: u32,
+    enabled: bool,
+) -> CmdResult<()> {
+    let mods_dir = crate::games::require_mods_dir(&state, game)?;
+    let root = resolve_mod_path(&mods_dir, &mod_id)?;
+    let path = resolve_mod_ini(&root, Path::new(&ini_path))?;
+    let original = fs::read(&path).map_err(|error| format!("Не удалось прочитать INI-файл: {error}"))?;
+    let updated = toggle_key_line(&original, line, enabled)?;
+    if updated == original {
+        return Ok(());
+    }
     save_rebound_ini(&path, &original, &updated)
         .map_err(|error| format!("Не удалось сохранить INI-файл: {error}"))
 }
@@ -962,7 +1125,8 @@ mod tests {
                 line: 16,
                 field: "key".into(),
                 raw: "'".into(),
-                normalized: "'".into(),
+                normalized: "vk_oem_7".into(),
+                ..KeySite::default()
             }
         );
     }
@@ -988,10 +1152,58 @@ mod tests {
                 field: "back".into(),
                 raw: "No_Shift  VK_F1".into(),
                 normalized: "vk_f1".into(),
+                ..KeySite::default()
             }
         );
         assert_eq!(sites[1].line, 4);
         assert!(sites[1].raw.is_empty());
+    }
+
+    #[test]
+    fn switching_a_key_off_and_on_round_trips() {
+        let original = b"\xef\xbb\xbf[KeySwap]\r\n  key = ctrl vk_f1 ; swap\r\nback = x\r\n";
+        let off = toggle_key_line(original, 2, false).unwrap();
+        assert_eq!(&off[..], &b"\xef\xbb\xbf[KeySwap]\r\n  ;pullr-off key = ctrl vk_f1 ; swap\r\nback = x\r\n"[..]);
+        assert_eq!(toggle_key_line(&off, 2, false).unwrap(), off);
+        assert_eq!(toggle_key_line(&off, 2, true).unwrap(), original);
+        assert!(toggle_key_line(original, 1, false).is_err());
+
+        let root = tempfile::tempdir().unwrap();
+        let (_, path) = fixture(root.path(), "A", "");
+        fs::write(path.join("mod.ini"), &off).unwrap();
+        let sites = parse_ini(&path.join("mod.ini"), &path).unwrap().keys;
+        assert_eq!(sites.len(), 2);
+        assert!(sites[0].disabled);
+        assert_eq!(sites[0].raw, "ctrl vk_f1");
+        assert!(!sites[1].disabled);
+    }
+
+    #[test]
+    fn key_sites_describe_their_section() {
+        let root = tempfile::tempdir().unwrap();
+        let ini = "[KeySwapHue]\ncondition = $active == 1\nkey = 1\nkey = XB_A\ntype = cycle\n$hue = 0, 45, 90  // hue\n[KeyPlain]\nkey = alt shift ctrl .\n";
+        let (_, path) = fixture(root.path(), "A", ini);
+        let sites = parse_ini(&path.join("mod.ini"), &path).unwrap().keys;
+        assert_eq!(sites.len(), 3);
+        for site in &sites[..2] {
+            assert_eq!(site.action.as_deref(), Some("cycle"));
+            assert_eq!(site.variable.as_deref(), Some("hue"));
+            assert_eq!(site.states, Some(3));
+            assert!(site.conditional);
+        }
+        assert_eq!(sites[2].action, None);
+        assert!(!sites[2].conditional);
+        assert_eq!(sites[2].normalized, "ctrl alt shift vk_oem_period");
+        assert_eq!(normalize_key("no_modifiers VK_OEM_PERIOD"), normalize_key("."));
+    }
+
+    #[test]
+    fn switched_off_keys_do_not_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let a = fixture(root.path(), "A", "[KeyA]\nkey = F1\n");
+        let b = fixture(root.path(), "B", "[KeyB]\n;pullr-off key = F1\n");
+        let names = HashMap::from([("A".to_owned(), "X".to_owned()), ("B".to_owned(), "X".to_owned())]);
+        assert!(detect(&[a, b], Some(&names)).is_empty());
     }
 
     #[test]
@@ -1070,6 +1282,26 @@ mod tests {
         assert_eq!(found[0].severity, Severity::Error);
         assert_eq!(found[0].title, "Мод установлен дважды");
         assert_eq!(found[0].details, ["GameBanana #123"]);
+    }
+
+    #[test]
+    fn different_files_of_one_gamebanana_mod_are_not_duplicates() {
+        let root = tempfile::tempdir().unwrap();
+        let a = fixture(root.path(), "A", "[KeyA]
+key = F1
+");
+        let b = fixture(root.path(), "B", "[KeyB]
+key = F2
+");
+        for (file, (_, path)) in [(1, &a), (2, &b)] {
+            let meta = ModMeta {
+                gb_id: Some(123),
+                gb_file_id: Some(file),
+                ..ModMeta::default()
+            };
+            library::write_meta(path, &meta).unwrap();
+        }
+        assert!(detect(&[a, b], None).is_empty());
     }
 
     #[test]

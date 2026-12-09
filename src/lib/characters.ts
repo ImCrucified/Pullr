@@ -68,6 +68,9 @@ export function assignCharacter(mod: InstalledMod, chars: GbCharacter[]): GbChar
     const loose = chars.filter((c) => matches(want, c.name));
     if (loose.length) return loose.sort((a, b) => b.name.length - a.name.length)[0];
   }
+  // A GameBanana mod belongs to the character of its GB category ("UI", "Other" ... mean none).
+  // A character name in its title ("Sticker Icon (Severian...)") is not a reason to bind it.
+  if (mod.gbId != null) return null;
   const modWords = new Set([...words(mod.name), ...words(mod.folder)]);
   let best: GbCharacter | null = null;
   for (const c of chars) {
@@ -101,6 +104,7 @@ export function useAllCharacters(game: GameId) {
       modChars.push({
         id: m.id, name, categoryId: c?.categoryId ?? null, iconUrl: c?.iconUrl ?? null,
         itemCount: c?.itemCount ?? 0, enabled: m.enabled,
+        group: m.gbId !== null ? `gb:${m.gbId}` : m.id,
       });
     }
     const merged = mergeCharacters(gbList, modChars, portraits);
